@@ -3,19 +3,22 @@ name: Converter Gemma 4 QAT para .litertlm
 on:
   push:
     branches: [main]
-    paths: [".github/workflows/converter.yml"]
+    paths: ["nao-disparar-sozinho"]
   workflow_dispatch:
     inputs:
       modelo:
         description: "Repositorio do Hugging Face"
         default: "google/gemma-4-E4B-it-qat-q4_0-unquantized"
+      maquina:
+        description: "Onde rodar: self-hosted (maquina do Google Cloud) ou ubuntu-latest"
+        default: "self-hosted"
 
 permissions:
   contents: write
 
 jobs:
   converter:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.inputs.maquina || 'ubuntu-latest' }}
     timeout-minutes: 340
     env:
       MODELO: ${{ github.event.inputs.modelo || 'google/gemma-4-E4B-it-qat-q4_0-unquantized' }}
