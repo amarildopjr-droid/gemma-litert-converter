@@ -1,0 +1,103 @@
+name: Converter Gemma 4 QAT para .litertlm
+
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/converter.yml"]
+  workflow_dispatch:
+    inputs:
+      modelo:
+        description: "Repositorio do Hugging Face"
+        default: "google/gemma-4-E4B-it-qat-q4_0-unquantized"
+
+permissions:
+  contents: write
+
+jobs:
+  converter:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    env:
+      MODELO: ${{ github.event.inputs.modelo || 'google/gemma-4-E4B-it-qat-q4_0-unquantized' }}
+      TEMPLATE: litert-community/gemma-4-E4B-it-litert-lm
+      TAG: qat-e4b-teste
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+
+    steps:
+      - name: Liberar disco
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /usr/share/swift /usr/local/.ghcup /opt/microsoft /opt/google /usr/lib/jvm /usr/local/share/powershell /usr/local/lib/node_modules /opt/az /usr/share/miniconda /usr/local/share/chromium /usr/local/julia* /home/runner/.rustup /home/runner/.cargo /usr/share/kotlinc /opt/pipx /usr/local/aws-cli /usr/local/aws-sam-cli /opt/mssql-tools /opt/hostedtoolcache/CodeQL /opt/hostedtoolcache/go /opt/hostedtoolcache/Ruby /opt/hostedtoolcache/node /opt/hostedtoolcache/PyPy /opt/hostedtoolcache/Java* || true
+          sudo docker system prune -af >/dev/null 2>&1 || true
+          sudo apt-get clean || true
+          df -h /
+
+      - name: Criar swap
+        run: |
+          sudo swapoff -a || true
+          sudo rm -f /swapfile /mnt/swapfile || true
+          LIVRE=$(df --output=avail -BG / | tail -1 | tr -dc 0-9)
+          SWAP=$((LIVRE - 27))
+          echo "Livre: ${LIVRE}G, swap: ${SWAP}G"
+          sudo fallocate -l ${SWAP}G /swapfile2
+          sudo chmod 600 /swapfile2
+          sudo mkswap /swapfile2 && sudo swapon /swapfile2
+          free -h; df -h /
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Instalar conversor (litert-torch-nightly)
+        run: |
+          python -m pip install -U pip
+          pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
+          pip install --no-cache-dir -U litert-torch-nightly "huggingface_hub[cli]"
+          df -h /
+          pip list 2>/dev/null | grep -i -E "litert|torch|transformers" || true
+          echo "===== opcoes do export_hf ====="
+          litert-torch export_hf --help || true
+
+      - name: Baixar o modelo QAT
+        run: |
+          hf download "$MODELO" --local-dir modelo_qat
+          ls -la modelo_qat
+          du -sh modelo_qat
+          df -h /
+
+      - name: Converter para .litertlm
+        run: |
+          set -o pipefail
+          mkdir -p saida
+          /usr/bin/time -v litert-torch export_hf \
+            --model="$PWD/modelo_qat" \
+            --output_dir="$PWD/saida" \
+            --externalize_embedder \
+            --quantization_recipe=dynamic_wi4b32_afp32 --model_dtype=float32 \
+            --jinja_chat_template_override="$TEMPLATE" 2>&1 | tee conversao.log
+          ls -la saida
+          rm -rf modelo_qat
+
+      - name: Publicar como Release (partes de ate 1,9 GB se precisar)
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          F=$(ls saida/*.litertlm | head -1)
+          NOME=gemma-4-E4B-it-qat-int4.litertlm
+          mv "$F" "$NOME"
+          sha256sum "$NOME" | tee "$NOME.sha256"
+          TAM=$(stat -c %s "$NOME")
+          gh release delete "$TAG" --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" 2>/dev/null || true
+          if [ "$TAM" -lt 2000000000 ]; then
+            ARQS="$NOME $NOME.sha256"
+          else
+            split -b 1900M -d -a 1 "$NOME" "$NOME.parte"
+            ARQS="$(ls $NOME.parte*) $NOME.sha256"
+          fi
+          gh release create "$TAG" $ARQS conversao.log --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --title "Gemma 4 E4B QAT int4 (teste)" \
+            --notes "Convertido de $MODELO com litert-torch export_hf. Tamanho: $TAM bytes. Se vier em partes, junte em ordem (parte0, parte1, ...) antes de carregar."
+
+      - name: Mostrar fim do log em caso de falha
+        if: failure()
+        run: tail -n 80 conversao.log || true
