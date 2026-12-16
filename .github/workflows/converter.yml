@@ -3,7 +3,7 @@ name: Converter Gemma 4 QAT para .litertlm
 on:
   push:
     branches: [main]
-    paths: ["nao-disparar-sozinho"]
+    paths: ["gatilho.txt"]
   workflow_dispatch:
     inputs:
       modelo:
@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   converter:
-    runs-on: ${{ github.event.inputs.maquina || 'ubuntu-latest' }}
+    runs-on: ${{ github.event.inputs.maquina || 'self-hosted' }}
     timeout-minutes: 340
     env:
       MODELO: ${{ github.event.inputs.modelo || 'google/gemma-4-E4B-it-qat-q4_0-unquantized' }}
