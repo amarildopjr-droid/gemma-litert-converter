@@ -68,7 +68,10 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p saida
-          /usr/bin/time -v litert-torch export_hf \
+          # protege o runner: se faltar memoria, o kernel mata o conversor (e nao o runner) e o log fica salvo
+          ( while sleep 60; do echo "[mem $(date +%H:%M)] $(free -g | awk '/Mem/{print "ram usada "$3"G"} /Swap/{print "swap usada "$3"G"}' | tr '\n' ' ') disco livre $(df -BG --output=avail / | tail -1)"; done ) &
+          echo 1000 | sudo tee /proc/self/oom_score_adj >/dev/null || true
+          nice -n 10 /usr/bin/time -v litert-torch export_hf \
             --model="$PWD/modelo_qat" \
             --output_dir="$PWD/saida" \
             --externalize_embedder \
