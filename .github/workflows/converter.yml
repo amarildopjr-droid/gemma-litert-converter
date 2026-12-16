@@ -39,7 +39,7 @@ jobs:
           sudo swapoff -a || true
           sudo rm -f /swapfile /mnt/swapfile || true
           LIVRE=$(df --output=avail -BG / | tail -1 | tr -dc 0-9)
-          SWAP=$((LIVRE - 27)); [ $SWAP -gt 40 ] && SWAP=40
+          SWAP=$((LIVRE - 27)); RAM=$(free -g | awk "/Mem/{print \$2}"); ALVO=$((110 - RAM)); [ $SWAP -gt $ALVO ] && SWAP=$ALVO
           echo "Livre: ${LIVRE}G, swap: ${SWAP}G"
           sudo fallocate -l ${SWAP}G /swapfile2
           sudo chmod 600 /swapfile2
