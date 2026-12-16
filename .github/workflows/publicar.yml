@@ -1,0 +1,36 @@
+name: Publicar arquivo ja convertido (maquina propria)
+
+on:
+  push:
+    branches: [main]
+    paths: ["gatilho-publicar.txt"]
+
+permissions:
+  contents: write
+
+jobs:
+  publicar:
+    runs-on: self-hosted
+    env:
+      TAG: qat-e4b-teste
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Instalar gh
+        run: |
+          command -v gh || (sudo apt-get update -y && sudo apt-get install -y gh)
+          gh --version | head -1
+      - name: Publicar em partes de 1,9 GB
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          NOME=gemma-4-E4B-it-qat-int4.litertlm
+          ls -la
+          test -f "$NOME"
+          TAM=$(stat -c %s "$NOME")
+          rm -f $NOME.parte*
+          split -b 1900M -d -a 1 "$NOME" "$NOME.parte"
+          ls -la $NOME.parte*
+          gh release delete "$TAG" --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" 2>/dev/null || true
+          gh release create "$TAG" $NOME.parte* $NOME.sha256 conversao.log --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --title "Gemma 4 E4B QAT int4 (teste)" \
+            --notes "Convertido de google/gemma-4-E4B-it-qat-q4_0-unquantized com litert-torch export_hf (int4 em blocos de 32). Tamanho total: $TAM bytes. Arquivo em partes (limite de 2 GB do GitHub): junte em ordem parte0, parte1, parte2."
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url -q .url
