@@ -19,11 +19,10 @@ permissions:
 jobs:
   converter:
     runs-on: ${{ github.event.inputs.maquina || 'self-hosted' }}
-    timeout-minutes: 340
+    timeout-minutes: 360
     env:
       MODELO: ${{ github.event.inputs.modelo || 'google/gemma-4-E4B-it-qat-q4_0-unquantized' }}
       TEMPLATE: litert-community/gemma-4-E4B-it-litert-lm
-      TAG: qat-e4b-teste
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
 
     steps:
@@ -60,50 +59,47 @@ jobs:
           echo "===== opcoes do export_hf ====="
           litert-torch export_hf --help || true
 
-      - name: Baixar o modelo QAT
-        run: |
-          hf download "$MODELO" --local-dir modelo_qat
-          ls -la modelo_qat
-          du -sh modelo_qat
-          df -h /
+      - name: Instalar gh
+        run: command -v gh || (sudo apt-get update -y && sudo apt-get install -y gh)
 
-      - name: Converter para .litertlm
-        run: |
-          set -o pipefail
-          mkdir -p saida
-          # protege o runner: se faltar memoria, o kernel mata o conversor (e nao o runner) e o log fica salvo
-          ( while sleep 60; do echo "[mem $(date +%H:%M)] $(free -g | awk '/Mem/{print "ram usada "$3"G"} /Swap/{print "swap usada "$3"G"}' | tr '\n' ' ') disco livre $(df -BG --output=avail / | tail -1)"; done ) &
-          echo 1000 | sudo tee /proc/$$/oom_score_adj >/dev/null || true
-          nice -n 10 /usr/bin/time -v litert-torch export_hf \
-            --model="$PWD/modelo_qat" \
-            --output_dir="$PWD/saida" \
-            --externalize_embedder \
-            --quantization_recipe=dynamic_wi4b32_afp32 --model_dtype=float32 \
-            --jinja_chat_template_override="$TEMPLATE" 2>&1 | tee conversao.log
-          ls -la saida
-          rm -rf modelo_qat
-
-      - name: Publicar como Release (partes de ate 1,9 GB se precisar)
-        if: success()
+      - name: Converter E4B e E2B QAT com rascunhador MTP e publicar
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          F=$(ls saida/*.litertlm | head -1)
-          NOME=gemma-4-E4B-it-qat-int4.litertlm
-          mv "$F" "$NOME"
-          sha256sum "$NOME" | tee "$NOME.sha256"
-          TAM=$(stat -c %s "$NOME")
-          gh release delete "$TAG" --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" 2>/dev/null || true
-          if [ "$TAM" -lt 2000000000 ]; then
-            ARQS="$NOME $NOME.sha256"
-          else
-            split -b 1900M -d -a 1 "$NOME" "$NOME.parte"
-            ARQS="$(ls $NOME.parte*) $NOME.sha256"
-          fi
-          gh release create "$TAG" $ARQS conversao.log --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --prerelease --title "Gemma 4 E4B QAT int4 (teste)" \
-            --notes "Convertido de $MODELO com litert-torch export_hf. Tamanho: $TAM bytes. Se vier em partes, junte em ordem (parte0, parte1, ...) antes de carregar."
-
-      - name: Mostrar fim do log em caso de falha
-        if: failure()
-        run: tail -n 80 conversao.log || true
+          set -o pipefail
+          litert-torch export_hf --help 2>&1 | grep -i -A3 "assistant" || true
+          ( while sleep 60; do echo "[mem $(date +%H:%M)] $(free -g | awk '/Mem/{print "ram usada "$3"G"} /Swap/{print "swap usada "$3"G"}' | tr '\n' ' ') disco livre $(df -BG --output=avail / | tail -1)"; done ) &
+          echo 1000 | sudo tee /proc/$$/oom_score_adj >/dev/null || true
+          FALHAS=0
+          for M in E4B E2B; do
+            m=$(echo $M | tr A-Z a-z)
+            BASE=google/gemma-4-$M-it-qat-q4_0-unquantized
+            TAG=qat-$m-mtp
+            NOME=gemma-4-$M-it-qat-int4-mtp.litertlm
+            echo "================= $M ================="
+            rm -rf modelo_qat assistente saida && mkdir -p saida
+            hf download "$BASE" --local-dir modelo_qat && hf download "$BASE-assistant" --local-dir assistente || { FALHAS=$((FALHAS+1)); continue; }
+            du -sh modelo_qat assistente; df -h /
+            if nice -n 10 /usr/bin/time -v litert-torch export_hf \
+                --model="$PWD/modelo_qat" \
+                --assistant_model="$PWD/assistente" \
+                --output_dir="$PWD/saida" \
+                --externalize_embedder \
+                --quantization_recipe=dynamic_wi4b32_afp32 --model_dtype=float32 \
+                --jinja_chat_template_override=litert-community/gemma-4-$M-it-litert-lm 2>&1 | tee conversao-$m.log; then
+              F=$(ls saida/*.litertlm | head -1)
+              mv "$F" "$NOME"
+              sha256sum "$NOME" | tee "$NOME.sha256"
+              TAM=$(stat -c %s "$NOME")
+              rm -rf modelo_qat assistente saida
+              if [ "$TAM" -lt 2000000000 ]; then ARQS="$NOME"; else split -b 1900M -d -a 1 "$NOME" "$NOME.parte"; ARQS="$(ls $NOME.parte*)"; fi
+              gh release delete "$TAG" --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" 2>/dev/null || true
+              gh release create "$TAG" $ARQS "$NOME.sha256" conversao-$m.log --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+                --prerelease --title "Gemma 4 $M QAT int4 + MTP (teste)" \
+                --notes "Convertido de $BASE com o rascunhador MTP $BASE-assistant (litert-torch export_hf, int4 em blocos de 32). Tamanho: $TAM bytes. Se vier em partes, junte em ordem (parte0, parte1, ...)."
+              rm -f $NOME.parte*
+            else
+              echo "FALHOU: $M"; tail -n 60 conversao-$m.log; FALHAS=$((FALHAS+1))
+            fi
+          done
+          exit $FALHAS
