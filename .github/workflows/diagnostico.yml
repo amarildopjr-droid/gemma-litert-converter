@@ -1,0 +1,26 @@
+name: Diagnostico do conversor (codigo do verify/MTP)
+
+on:
+  push:
+    branches: [main]
+    paths: ["gatilho-diag.txt"]
+
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: |
+          pip install -q --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -q --no-cache-dir -U litert-torch-nightly
+          P=$(python -c "import litert_torch,os;print(os.path.dirname(litert_torch.__file__))")
+          echo "PACOTE=$P"; pip show litert-torch-nightly | head -3
+          cd "$P/generative/export_hf"
+          echo "===== arquivos que citam verify ====="; grep -rln "verify" . | sort
+          echo "===== linhas com verify ====="; grep -rn "verify" . | grep -v "^Binary" | head -120
+          echo "===== construcao de mascara ====="; grep -rn -i "attention_mask\s*=\|mask_builder\|build_mask\|causal_mask\|get_mask\|make_mask" . | head -80
+          echo "===== sdpa composite (assinatura e mark_inputs) ====="; grep -n "def \|mark_inputs\|mask" experimental/composites/sdpa.py | head -120
+          echo "===== attention.py transposed_attention ====="; grep -n "def transposed_attention" -A 80 core/attention.py
+          echo "===== gemma4 patch forward (attention) ====="; grep -n "attention_interface\|attention_mask\|def forward" model_ext/gemma4/patch.py | head -60
