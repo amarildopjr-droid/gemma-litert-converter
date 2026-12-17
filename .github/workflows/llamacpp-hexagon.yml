@@ -1,0 +1,60 @@
+name: Compilar llama.cpp com NPU Hexagon (v69 = SM8475) para Android
+
+on:
+  push:
+    branches: [main]
+    paths: ["gatilho-llamacpp-hexagon.txt"]
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  compilar:
+    runs-on: [self-hosted, linux]
+    timeout-minutes: 240
+    env:
+      GH_TOKEN: ${{ github.token }}
+      IMG: ghcr.io/snapdragon-toolchain/arm64-android:v0.8
+      TAG: llamacpp-hexagon-android
+    steps:
+      - uses: actions/checkout@v5
+      - name: Docker
+        run: |
+          command -v docker >/dev/null || { curl -fsSL https://get.docker.com | sudo sh; }
+          sudo docker pull "$IMG"
+          df -h / | tail -1
+      - name: Baixar llama.cpp e incluir a NPU v69 (o oficial so compila v73 em diante)
+        run: |
+          rm -rf llama.cpp && git clone --depth 1 https://github.com/ggml-org/llama.cpp
+          cd llama.cpp && git log -1 --format='llama.cpp %h %cs' | tee ../versao.txt
+          sed -i 's/^build_htp_skel(v73)$/build_htp_skel(v69)\nbuild_htp_skel(v73)/' ggml/src/ggml-hexagon/CMakeLists.txt
+          grep -n "build_htp_skel(v" ggml/src/ggml-hexagon/CMakeLists.txt
+          cp docs/backend/snapdragon/CMakeUserPresets.json .
+      - name: Compilar dentro do conteiner Snapdragon
+        run: |
+          set -o pipefail
+          sudo docker run --rm -u $(id -u):$(id -g) -v "$PWD/llama.cpp":/workspace --platform linux/amd64 "$IMG" bash -lc '
+            cd /workspace
+            ls "$HEXAGON_SDK_ROOT"/ipc/fastrpc/remote/ship 2>/dev/null | head; ls -d "$HEXAGON_SDK_ROOT"/rtos/qurt/compute* 2>/dev/null | head
+            cmake --preset arm64-android-snapdragon-release -B build-snapdragon -DLLAMA_CURL=OFF
+            cmake --build build-snapdragon -j $(nproc) -k 2>&1 | tail -80
+            cmake --install build-snapdragon --prefix pkg-snapdragon/llama.cpp' 2>&1 | tee compilar.log
+          ls -la llama.cpp/pkg-snapdragon/llama.cpp/lib llama.cpp/pkg-snapdragon/llama.cpp/bin | tee -a compilar.log || true
+      - name: Publicar (release deste repositorio, codigo aberto do llama.cpp)
+        if: always()
+        run: |
+          gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" -y --cleanup-tag 2>/dev/null || true
+          ARQS="compilar.log versao.txt"
+          if [ -d llama.cpp/pkg-snapdragon/llama.cpp/lib ]; then
+            (cd llama.cpp/pkg-snapdragon && tar czf ../../llamacpp-hexagon-android-arm64.tgz llama.cpp)
+            ARQS="$ARQS llamacpp-hexagon-android-arm64.tgz"
+          fi
+          V69=$(ls llama.cpp/pkg-snapdragon/llama.cpp/lib/libggml-htp-v69.so 2>/dev/null && echo "com v69" || echo "SEM v69")
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease \
+            --title "llama.cpp com NPU Hexagon para Android ($V69)" \
+            --notes "Compilado na VM com o conteiner oficial snapdragon-toolchain. MIT (llama.cpp). $(cat versao.txt)" $ARQS
+          rm -rf llama.cpp/build-snapdragon
+      - name: Desligar a VM se a fila acabou
+        if: always()
+        run: bash patch/desligar_se_vazio.sh
