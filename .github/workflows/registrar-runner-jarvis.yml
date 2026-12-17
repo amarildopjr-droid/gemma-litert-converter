@@ -1,0 +1,34 @@
+name: Registrar na VM um segundo executor para o repositorio Jarvis (privado)
+
+# Uso unico. Antes: gerar o codigo em Jarvis > Settings > Actions > Runners > New self-hosted runner
+# e salvar aqui como secret JARVIS_RUNNER_TOKEN (vale 1 hora). Depois disparar mudando gatilho-runner-jarvis.txt.
+
+on:
+  push:
+    branches: [main]
+    paths: ["gatilho-runner-jarvis.txt"]
+  workflow_dispatch:
+
+jobs:
+  registrar:
+    runs-on: self-hosted
+    timeout-minutes: 20
+    env:
+      TOKEN: ${{ secrets.JARVIS_RUNNER_TOKEN }}
+    steps:
+      - name: Instalar e registrar o executor jarvis-vm como servico
+        run: |
+          set -e
+          test -n "$TOKEN" || { echo "Falta o secret JARVIS_RUNNER_TOKEN"; exit 1; }
+          D="$HOME/actions-runner-jarvis"
+          if [ -f "$D/.runner" ]; then echo "Ja registrado em $D"; sudo "$D/svc.sh" status || true; exit 0; fi
+          mkdir -p "$D" && cd "$D"
+          V=$(curl -fsSL https://api.github.com/repos/actions/runner/releases/latest | python3 -c "import sys,json;print(json.load(sys.stdin)['tag_name'].lstrip('v'))")
+          echo "Versao do executor: $V"
+          curl -fsSL -o r.tgz "https://github.com/actions/runner/releases/download/v$V/actions-runner-linux-x64-$V.tar.gz"
+          tar xzf r.tgz && rm r.tgz
+          ./config.sh --unattended --url https://github.com/amarildopjr-droid/Jarvis --token "$TOKEN" \
+            --name jarvis-vm --labels jarvis-vm --work _work --replace
+          sudo ./svc.sh install "$(whoami)"
+          sudo ./svc.sh start
+          sudo ./svc.sh status | head -5
