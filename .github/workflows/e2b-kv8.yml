@@ -1,0 +1,85 @@
+name: E2B QAT + MTP no formato do oficial (cache int8 32003, verify 4) + rascunhador oficial
+
+on:
+  push:
+    branches: [main]
+    paths: ["gatilho-e2b-kv8.txt"]
+
+permissions:
+  contents: write
+
+jobs:
+  kv8:
+    runs-on: self-hosted
+    timeout-minutes: 420
+    env:
+      GH_TOKEN: ${{ github.token }}
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      TAG: qat-e2b-mtp-kv8
+      SAIDA: gemma-4-E2B-it-qat-int4-mtp-kv8.litertlm
+    steps:
+      - uses: actions/checkout@v5
+      - name: Garantir swap (some quando a VM e desligada)
+        run: |
+          if [ -f /swapfile2 ]; then sudo swapon /swapfile2 2>/dev/null || true
+          else sudo fallocate -l 40G /swapfile2 && sudo chmod 600 /swapfile2 && sudo mkswap /swapfile2 && sudo swapon /swapfile2; fi
+          free -h; df -h / | tail -1
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Instalar conversor, LiteRT-LM e ferramentas
+        run: |
+          python -m pip install -U pip
+          pip install --no-cache-dir -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install --no-cache-dir -q -U litert-torch-nightly "huggingface_hub[cli]" flatbuffers tflite
+          pip install --no-cache-dir -q -U litert-lm-api || echo "AVISO: litert-lm-api nao instalou"
+          command -v flatc || (sudo apt-get update -y -q && sudo apt-get install -y -q flatbuffers-compiler)
+          rm -rf gen && mkdir -p gen
+          curl -fsSL https://raw.githubusercontent.com/google-ai-edge/LiteRT-LM/main/schema/core/litertlm_header_schema.fbs -o gen/litertlm_header_schema.fbs
+          flatc --python --gen-object-api --gen-onefile -o gen gen/litertlm_header_schema.fbs
+      - name: Escalas do cache KV do arquivo oficial
+        run: |
+          set -e
+          hf download litert-community/gemma-4-E2B-it-litert-lm gemma-4-E2B-it.litertlm --local-dir oficial
+          python patch/escalas_kv.py oficial/gemma-4-E2B-it.litertlm gen escalas-kv.json 2>&1 | tee escalas.log
+      - name: Converter (cache int8 32003, verify 4, peca de GPU, assistente QAT)
+        run: |
+          set -o pipefail
+          rm -rf modelo_qat assistente saida && mkdir -p saida
+          hf download google/gemma-4-E2B-it-qat-q4_0-unquantized --local-dir modelo_qat
+          hf download google/gemma-4-E2B-it-qat-q4_0-unquantized-assistant --local-dir assistente
+          KV_SCALES_JSON="$PWD/escalas-kv.json" nice -n 10 python patch/run_export_kv.py export_hf \
+            --model="$PWD/modelo_qat" --assistant_model="$PWD/assistente" --output_dir="$PWD/saida" \
+            --externalize_embedder --quantization_recipe=dynamic_wi4b32_afp32 --model_dtype=float32 \
+            --cache_length=32003 --mtp_verifier_step=4 \
+            --jinja_chat_template_override=litert-community/gemma-4-E2B-it-litert-lm 2>&1 | tee conversao-kv8.log
+          grep "MTP_PATCH\|KV_PATCH" conversao-kv8.log || true
+          mv "$(ls saida/*.litertlm | head -1)" base-kv8.litertlm
+          rm -rf modelo_qat assistente saida
+      - name: Conferir formato do cache e do verify
+        run: |
+          python patch/assinaturas.py base-kv8.litertlm gen prefill_decode 2>&1 | grep -E "assinatura|kv_cache_k_13|IN  (embeddings|param_tensor)" | tee formato.log
+      - name: Enxertar o rascunhador oficial
+        run: |
+          set -o pipefail
+          python patch/enxertar.py base-kv8.litertlm oficial/gemma-4-E2B-it.litertlm "$SAIDA" gen 2>&1 | tee enxerto-kv8.log
+          rm -f base-kv8.litertlm
+      - name: Auditoria (CPU, MTP ligado x desligado)
+        run: |
+          timeout 150m python auditoria/auditar.py "$SAIDA" E2B-kv8 --mtp 2>&1 | tail -30 || true
+          [ -f auditoria-E2B-kv8.resultado ] || { echo REPROVADO > auditoria-E2B-kv8.resultado; echo "# Auditoria: nao rodou" > auditoria-E2B-kv8.md; }
+          head -80 auditoria-E2B-kv8.md
+      - name: Publicar (so no GitHub, para teste)
+        if: always()
+        run: |
+          gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" -y --cleanup-tag 2>/dev/null || true
+          ARQS=""
+          for f in escalas.log conversao-kv8.log formato.log enxerto-kv8.log auditoria-E2B-kv8.md escalas-kv.json; do [ -f "$f" ] && ARQS="$ARQS $f"; done
+          if [ -f "$SAIDA" ]; then
+            sha256sum "$SAIDA" > "$SAIDA.sha256"
+            split -b 1900m -d -a 1 "$SAIDA" "$SAIDA.parte"
+            ARQS="$ARQS $SAIDA.sha256 $(ls $SAIDA.parte*)"
+          fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "E2B QAT + MTP formato oficial (cache int8) + rascunhador oficial (TESTE)" \
+            --notes "Auditoria: $(cat auditoria-E2B-kv8.resultado 2>/dev/null || echo sem auditoria)" $ARQS
+          rm -f "$SAIDA" "$SAIDA".parte* ; rm -rf oficial
