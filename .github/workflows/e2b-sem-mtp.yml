@@ -1,0 +1,56 @@
+name: E2B QAT sem MTP (com a peca de atencao otimizada para GPU)
+
+on:
+  push:
+    branches: [main]
+    paths: ["gatilho-e2b.txt"]
+
+permissions:
+  contents: write
+
+jobs:
+  e2b:
+    runs-on: self-hosted
+    timeout-minutes: 240
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Instalar conversor
+        run: |
+          python -m pip install -U pip
+          pip install --no-cache-dir -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install --no-cache-dir -q -U litert-torch-nightly "huggingface_hub[cli]"
+          command -v gh || (sudo apt-get update -y && sudo apt-get install -y gh)
+      - name: Converter
+        run: |
+          set -o pipefail
+          echo 1000 | sudo tee /proc/$$/oom_score_adj >/dev/null || true
+          rm -rf modelo_qat saida && mkdir -p saida
+          hf download google/gemma-4-E2B-it-qat-q4_0-unquantized --local-dir modelo_qat
+          nice -n 10 /usr/bin/time -v litert-torch export_hf \
+            --model="$PWD/modelo_qat" --output_dir="$PWD/saida" \
+            --externalize_embedder \
+            --quantization_recipe=dynamic_wi4b32_afp32 --model_dtype=float32 \
+            --jinja_chat_template_override=litert-community/gemma-4-E2B-it-litert-lm 2>&1 | tee conversao-e2b.log
+          rm -rf modelo_qat
+      - name: Publicar (GitHub e Hugging Face)
+        run: |
+          NOME=gemma-4-E2B-it-qat-int4.litertlm
+          mv "$(ls saida/*.litertlm | head -1)" "$NOME"
+          sha256sum "$NOME" | tee "$NOME.sha256"
+          TAM=$(stat -c %s "$NOME")
+          split -b 1900M -d -a 1 "$NOME" "$NOME.parte"
+          gh release delete qat-e2b --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" 2>/dev/null || true
+          gh release create qat-e2b $(ls $NOME.parte*) "$NOME.sha256" conversao-e2b.log --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --title "Gemma 4 E2B QAT int4 (sem MTP)" \
+            --notes "Convertido de google/gemma-4-E2B-it-qat-q4_0-unquantized (int4 em blocos de 32), com a peca de atencao otimizada para GPU. Tamanho: $TAM bytes."
+          rm -f $NOME.parte*
+          mkdir -p envio && mv "$NOME" envio/ && cp cards/e2b-qat.md envio/README.md
+          hf repo create suriem-apps/gemma-4-E2B-it-qat-litertlm --repo-type model -y 2>/dev/null || true
+          hf upload suriem-apps/gemma-4-E2B-it-qat-litertlm envio . --repo-type model --commit-message "Publica $NOME"
+          rm -rf envio saida
