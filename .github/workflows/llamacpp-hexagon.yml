@@ -40,10 +40,14 @@ jobs:
           sudo docker run --rm -u $(id -u):$(id -g) -v "$PWD/llama.cpp":/workspace --platform linux/amd64 "$IMG" bash -lc '
             cd /workspace
             ls "$HEXAGON_SDK_ROOT"/ipc/fastrpc/remote/ship 2>/dev/null | head; ls -d "$HEXAGON_SDK_ROOT"/rtos/qurt/compute* 2>/dev/null | head
-            cmake --preset arm64-android-snapdragon-release -B build-snapdragon -DLLAMA_CURL=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_BUILD_HTML=OFF -DLLAMA_BUILD_TESTS=OFF
+            cmake --preset arm64-android-snapdragon-release -B build-snapdragon -DLLAMA_CURL=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_HTML=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_APP=OFF
             cmake --build build-snapdragon -j $(nproc) -- -k 0 2>&1 | grep -iE "error|warning: .*v69|FAILED|htp-v69" | head -150; cmake --build build-snapdragon -j $(nproc) 2>&1 | tail -40
-            cmake --install build-snapdragon --prefix pkg-snapdragon/llama.cpp' 2>&1 | tee compilar.log
+            cmake --install build-snapdragon --prefix pkg-snapdragon/llama.cpp || true
+            # garante todas as bibliotecas (libllama.so etc.), mesmo se a instalacao parar no meio
+            mkdir -p pkg-snapdragon/llama.cpp/lib && cp -n build-snapdragon/bin/*.so pkg-snapdragon/llama.cpp/lib/ 2>/dev/null || true
+            find build-snapdragon -name "libggml-htp-v*.so" -exec cp -n {} pkg-snapdragon/llama.cpp/lib/ \; ; ls pkg-snapdragon/llama.cpp/lib' 2>&1 | tee compilar.log
           ls -la llama.cpp/pkg-snapdragon/llama.cpp/lib llama.cpp/pkg-snapdragon/llama.cpp/bin | tee -a compilar.log || true
+          test -f llama.cpp/pkg-snapdragon/llama.cpp/lib/libllama.so && test -f llama.cpp/pkg-snapdragon/llama.cpp/lib/libggml-htp-v69.so && test -f llama.cpp/pkg-snapdragon/llama.cpp/bin/llama-cli
       - name: Publicar (release deste repositorio, codigo aberto do llama.cpp)
         if: always()
         run: |
