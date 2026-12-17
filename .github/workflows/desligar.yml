@@ -11,6 +11,10 @@ on:
       - "Checar emulador Android (KVM) na VM"
       - "E2B QAT + MTP no formato do oficial (cache int8 32003, verify 4) + rascunhador oficial"
     types: [completed]
+  push:
+    branches: [main]
+    paths: ["gatilho-desligar.txt"]
+  workflow_dispatch:
 
 permissions:
   actions: read
