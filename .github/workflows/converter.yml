@@ -62,31 +62,43 @@ jobs:
       - name: Instalar gh
         run: command -v gh || (sudo apt-get update -y && sudo apt-get install -y gh)
 
-      - name: Converter E4B e E2B QAT com rascunhador MTP e publicar
+      - name: Converter E2B e E4B QAT com rascunhador MTP (testando versoes do conversor) e publicar
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -o pipefail
-          litert-torch export_hf --help 2>&1 | grep -i -A3 "assistant" || true
           ( while sleep 60; do echo "[mem $(date +%H:%M)] $(free -g | awk '/Mem/{print "ram usada "$3"G"} /Swap/{print "swap usada "$3"G"}' | tr '\n' ' ') disco livre $(df -BG --output=avail / | tail -1)"; done ) &
           echo 1000 | sudo tee /proc/$$/oom_score_adj >/dev/null || true
+          # a 0.12.0.dev20261216 quebrou na etapa "verify" do MTP; testamos versoes anteriores, da mais nova para a mais antiga
+          VERSOES="0.11.0.dev20261210 0.10.0.dev20260630 0.10.0.dev20260515"
+          VBOA=""
           FALHAS=0
-          for M in E4B E2B; do
+          for M in E2B E4B; do
             m=$(echo $M | tr A-Z a-z)
             BASE=google/gemma-4-$M-it-qat-q4_0-unquantized
             TAG=qat-$m-mtp
             NOME=gemma-4-$M-it-qat-int4-mtp.litertlm
             echo "================= $M ================="
-            rm -rf modelo_qat assistente saida && mkdir -p saida
-            hf download "$BASE" --local-dir modelo_qat && hf download "$BASE-assistant" --local-dir assistente || { FALHAS=$((FALHAS+1)); continue; }
-            du -sh modelo_qat assistente; df -h /
-            if nice -n 10 /usr/bin/time -v litert-torch export_hf \
-                --model="$PWD/modelo_qat" \
-                --assistant_model="$PWD/assistente" \
-                --output_dir="$PWD/saida" \
-                --externalize_embedder \
-                --quantization_recipe=dynamic_wi4b32_afp32 --model_dtype=float32 \
-                --jinja_chat_template_override=litert-community/gemma-4-$M-it-litert-lm 2>&1 | tee conversao-$m.log; then
+            rm -rf modelo_qat assistente && hf download "$BASE" --local-dir modelo_qat && hf download "$BASE-assistant" --local-dir assistente || { FALHAS=$((FALHAS+1)); continue; }
+            OK=0
+            for V in ${VBOA:-$VERSOES}; do
+              echo "----- $M com litert-torch-nightly==$V -----"
+              pip install --no-cache-dir -q "litert-torch-nightly==$V" --extra-index-url https://download.pytorch.org/whl/cpu || { echo "nao instalou $V"; continue; }
+              pip list 2>/dev/null | grep -i -E "^(litert|torch |transformers)" || true
+              rm -rf saida && mkdir -p saida
+              if nice -n 10 /usr/bin/time -v litert-torch export_hf \
+                  --model="$PWD/modelo_qat" \
+                  --assistant_model="$PWD/assistente" \
+                  --output_dir="$PWD/saida" \
+                  --externalize_embedder \
+                  --quantization_recipe=dynamic_wi4b32_afp32 --model_dtype=float32 \
+                  --jinja_chat_template_override=litert-community/gemma-4-$M-it-litert-lm 2>&1 | tee conversao-$m.log; then
+                OK=1; VBOA="$V"; echo "FUNCIONOU: $M com $V"; break
+              else
+                echo "FALHOU: $M com $V"; grep -E "FAIL|Error" conversao-$m.log | tail -n 8
+              fi
+            done
+            if [ $OK = 1 ]; then
               F=$(ls saida/*.litertlm | head -1)
               mv "$F" "$NOME"
               sha256sum "$NOME" | tee "$NOME.sha256"
@@ -96,10 +108,10 @@ jobs:
               gh release delete "$TAG" --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" 2>/dev/null || true
               gh release create "$TAG" $ARQS "$NOME.sha256" conversao-$m.log --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
                 --prerelease --title "Gemma 4 $M QAT int4 + MTP (teste)" \
-                --notes "Convertido de $BASE com o rascunhador MTP $BASE-assistant (litert-torch export_hf, int4 em blocos de 32). Tamanho: $TAM bytes. Se vier em partes, junte em ordem (parte0, parte1, ...)."
-              rm -f $NOME.parte*
+                --notes "Convertido de $BASE com o rascunhador MTP $BASE-assistant (litert-torch-nightly $VBOA, int4 em blocos de 32). Tamanho: $TAM bytes. Se vier em partes, junte em ordem (parte0, parte1, ...)."
+              rm -f $NOME $NOME.parte*
             else
-              echo "FALHOU: $M"; tail -n 60 conversao-$m.log; FALHAS=$((FALHAS+1))
+              FALHAS=$((FALHAS+1))
             fi
           done
           exit $FALHAS
