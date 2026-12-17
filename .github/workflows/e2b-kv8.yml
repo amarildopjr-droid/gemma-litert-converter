@@ -31,12 +31,18 @@ jobs:
         run: |
           python -m pip install -U pip
           pip install --no-cache-dir -q torch --index-url https://download.pytorch.org/whl/cpu
-          pip install --no-cache-dir -q -U litert-torch-nightly "huggingface_hub[cli]" flatbuffers tflite
+          pip install --no-cache-dir -q -U litert-torch-nightly "huggingface_hub[cli]" flatbuffers tflite numpy
+          # versao mais nova do conversor (codigo do GitHub): o caminho "direct_cache_update" escreve o cache int8
+          # ja com QUANTIZE/DEQUANTIZE padrao, sem custom call
+          pip install --no-cache-dir -q --no-deps --force-reinstall "git+https://github.com/google-ai-edge/litert-torch.git" || echo "AVISO: conversor do GitHub nao instalou; segue com o nightly"
+          pip show litert-torch litert-torch-nightly 2>/dev/null | grep -E "^(Name|Version)"
+          python -c "import litert_torch,os;p=os.path.dirname(litert_torch.__file__);print(p);print('direct_cache_update' in open(p+'/generative/export_hf/experimental/composites/cache_update.py').read())"
           pip install --no-cache-dir -q -U litert-lm-api || echo "AVISO: litert-lm-api nao instalou"
           command -v flatc || (sudo apt-get update -y -q && sudo apt-get install -y -q flatbuffers-compiler)
           rm -rf gen && mkdir -p gen
           curl -fsSL https://raw.githubusercontent.com/google-ai-edge/LiteRT-LM/main/schema/core/litertlm_header_schema.fbs -o gen/litertlm_header_schema.fbs
-          flatc --python --gen-object-api --gen-onefile -o gen gen/litertlm_header_schema.fbs
+          curl -fsSL https://raw.githubusercontent.com/tensorflow/tensorflow/master/tensorflow/compiler/mlir/lite/schema/schema.fbs -o gen/tflite_schema.fbs
+          flatc --python --gen-object-api --gen-onefile -o gen gen/litertlm_header_schema.fbs gen/tflite_schema.fbs
       - name: Escalas do cache KV do arquivo oficial
         run: |
           set -e
@@ -59,6 +65,14 @@ jobs:
       - name: Conferir formato do cache e do verify
         run: |
           python patch/assinaturas.py base-kv8.litertlm gen prefill_decode 2>&1 | grep -E "assinatura|kv_cache_k_13|IN  (embeddings|param_tensor)" | tee formato.log
+      - name: Custom calls restantes (se houver, aplica o conserto)
+        run: |
+          set -o pipefail
+          python patch/operacoes.py base-kv8.litertlm gen todas | tee ops.log
+          if grep -qE "STABLEHLO_CUSTOM_CALL=[1-9]" ops.log; then
+            python patch/consertar_quant.py base-kv8.litertlm base-kv8-c.litertlm gen escalas-kv.json 2>&1 | tee -a ops.log
+            mv base-kv8-c.litertlm base-kv8.litertlm
+          fi
       - name: Enxertar o rascunhador oficial
         run: |
           set -o pipefail
@@ -74,7 +88,7 @@ jobs:
         run: |
           gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" -y --cleanup-tag 2>/dev/null || true
           ARQS=""
-          for f in escalas.log conversao-kv8.log formato.log enxerto-kv8.log auditoria-E2B-kv8.md escalas-kv.json; do [ -f "$f" ] && ARQS="$ARQS $f"; done
+          for f in ops.log escalas.log conversao-kv8.log formato.log enxerto-kv8.log auditoria-E2B-kv8.md escalas-kv.json; do [ -f "$f" ] && ARQS="$ARQS $f"; done
           if [ -f "$SAIDA" ]; then
             sha256sum "$SAIDA" > "$SAIDA.sha256"
             split -b 1900m -d -a 1 "$SAIDA" "$SAIDA.parte"
