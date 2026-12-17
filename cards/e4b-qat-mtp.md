@@ -19,7 +19,7 @@ language:
 
 Versão do **Gemma 4 E4B** convertida para **`.litertlm`** (LiteRT-LM) a partir dos pesos de **treino com consciência de quantização (QAT)** do Google ([`google/gemma-4-E4B-it-qat-q4_0-unquantized`](https://huggingface.co/google/gemma-4-E4B-it-qat-q4_0-unquantized)), **com o rascunhador MTP** ([`...-assistant`](https://huggingface.co/google/gemma-4-E4B-it-qat-q4_0-unquantized-assistant)) incluído para a decodificação especulativa.
 
-- **Arquivo:** `gemma-4-E4B-it-qat-int4-mtp.litertlm` (~4,9 GB)
+- **Arquivo:** `gemma-4-E4B-it-qat-int4-mtp.litertlm` (4.736.303.104 bytes, ~4,7 GB)
 - **Compressão do modelo de texto:** int4 em blocos de 32 (`dynamic_wi4b32_afp32`), a mesma usada no treino QAT
 - **MTP:** incluído. Ligue o MTP no app para acelerar; com ele desligado, o rascunhador não é carregado.
 - **Observação técnica:** convertido com `--use_sdpa_composite=False` (o conversor atual falha na etapa do MTP com o composto de atenção para GPU). Pode ser um pouco mais lento na GPU que um arquivo oficial; compare com e sem MTP.

@@ -1,2 +1,2 @@
 # TAG_DO_RELEASE  REPO_NO_HF  NOME_DO_ARQUIVO  CARTAO
-qat-e2b-mtp suriem-apps/gemma-4-E2B-it-qat-mtp-litertlm gemma-4-E2B-it-qat-int4-mtp.litertlm e2b-qat-mtp.md
+qat-e4b-mtp suriem-apps/gemma-4-E4B-it-qat-mtp-litertlm gemma-4-E4B-it-qat-int4-mtp.litertlm e4b-qat-mtp.md
