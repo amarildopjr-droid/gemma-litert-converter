@@ -29,7 +29,7 @@ for g in range(m.SubgraphsLength()):
             try:
                 bo = op.BuiltinOptions2()
                 o2 = tflite.StablehloCustomCallOptions(); o2.Init(bo.Bytes, bo.Pos)
-                alvo = o2.CallTargetName().decode()
+                alvo = o2.CallTargetName().decode() if o2.CallTargetName() else '?'
                 alvos[alvo] += 1
                 if alvos[alvo] <= 2:
                     def desc(ti):
@@ -39,9 +39,15 @@ for g in range(m.SubgraphsLength()):
                         return f"{t.Name().decode()[:50]} tipo={t.Type()} shape={list(t.ShapeAsNumpy()) if t.ShapeLength() else []} escala={sc} zp={zp}"
                     ins = [desc(op.Inputs(x)) for x in range(op.InputsLength()) if op.Inputs(x) >= 0]
                     outs = [desc(op.Outputs(x)) for x in range(op.OutputsLength())]
-                    cfg = bytes(o2.BackendConfigAsNumpy()) if o2.BackendConfigLength() else b""
-                    attrs = bytes(o2.CustomAttributesAsNumpy()) if hasattr(o2, "CustomAttributesLength") and o2.CustomAttributesLength() else b""
-                    print(f"  [{alvo}] entradas={ins}\n      saidas={outs}\n      backend_config={cfg[:300]!r} attrs={attrs[:300]!r} api={o2.ApiVersion()}")
+                    def tenta(nome):
+                        try:
+                            n = getattr(o2, nome + "Length")()
+                            return bytes(getattr(o2, nome)(k) for k in range(n))[:300]
+                        except Exception as e:
+                            return f"({nome}: {e.__class__.__name__})"
+                    cfg = tenta("BackendConfig"); attrs = tenta("CustomAttributes")
+                    print("      metodos:", [x for x in dir(o2) if not x.startswith("_")][:30])
+                    print(f"  [{alvo}] entradas={ins}\n      saidas={outs}\n      backend_config={cfg[:300]!r} attrs={attrs[:300]!r} ")
             except Exception as e:
                 alvos[f"? {e!r}"[:60]] += 1
 print(f"== {ARQ} [{ALVO}]")
