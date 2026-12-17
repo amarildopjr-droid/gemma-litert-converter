@@ -24,6 +24,7 @@ jobs:
       - name: Instalar conversor e kit de NPU
         run: |
           python -m pip install -U pip
+          sudo apt-get install -y -q libc++1 libc++abi1 >/dev/null || true
           pip install --no-cache-dir -q torch --index-url https://download.pytorch.org/whl/cpu
           pip install --no-cache-dir -q -U litert-torch-nightly "huggingface_hub[cli]"
           pip install --no-cache-dir -q -U ai-edge-litert-nightly || true
@@ -74,7 +75,7 @@ jobs:
           TAM=$(stat -c %s "$NOME")
           if [ "$TAM" -lt 2000000000 ]; then ARQS="$NOME"; else split -b 1900M -d -a 1 "$NOME" "$NOME.parte"; ARQS="$(ls $NOME.parte*)"; fi
           gh release delete qat-e2b-npu-$SOC --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" 2>/dev/null || true
-          gh release create qat-e2b-npu-$SOC $ARQS "$NOME.sha256" npu-$R.log --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+          gh release create qat-e2b-npu-$SOC $ARQS "$NOME.sha256" npu-$R.log --repo "$GITHUB_REPOSITORY" \
             --prerelease --title "Gemma 4 E2B QAT para NPU $SOC (experimental)" \
             --notes "Experimental. Compilado para a NPU Qualcomm $SOC (Hexagon v69) com quantizacao estatica $R e calibracao simples. So texto. Precisa das bibliotecas da NPU no app (Suriem AI Lab). Tamanho: $TAM bytes."
       - name: Guardar log em caso de falha

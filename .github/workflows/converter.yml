@@ -108,7 +108,7 @@ jobs:
               rm -rf modelo_qat assistente saida
               if [ "$TAM" -lt 2000000000 ]; then ARQS="$NOME"; else split -b 1900M -d -a 1 "$NOME" "$NOME.parte"; ARQS="$(ls $NOME.parte*)"; fi
               gh release delete "$TAG" --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" 2>/dev/null || true
-              gh release create "$TAG" $ARQS "$NOME.sha256" conversao-$m.log --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              gh release create "$TAG" $ARQS "$NOME.sha256" conversao-$m.log --repo "$GITHUB_REPOSITORY" \
                 --prerelease --title "Gemma 4 $M QAT int4 + MTP (teste)" \
                 --notes "Convertido de $BASE com o rascunhador MTP $BASE-assistant (litert-torch-nightly $VBOA, int4 em blocos de 32). Tamanho: $TAM bytes. Se vier em partes, junte em ordem (parte0, parte1, ...)."
               rm -f $NOME $NOME.parte*

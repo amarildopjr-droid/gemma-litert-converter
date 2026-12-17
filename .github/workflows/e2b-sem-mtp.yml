@@ -46,7 +46,7 @@ jobs:
           TAM=$(stat -c %s "$NOME")
           split -b 1900M -d -a 1 "$NOME" "$NOME.parte"
           gh release delete qat-e2b --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" 2>/dev/null || true
-          gh release create qat-e2b $(ls $NOME.parte*) "$NOME.sha256" conversao-e2b.log --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+          gh release create qat-e2b $(ls $NOME.parte*) "$NOME.sha256" conversao-e2b.log --repo "$GITHUB_REPOSITORY" \
             --prerelease --title "Gemma 4 E2B QAT int4 (sem MTP)" \
             --notes "Convertido de google/gemma-4-E2B-it-qat-q4_0-unquantized (int4 em blocos de 32), com a peca de atencao otimizada para GPU. Tamanho: $TAM bytes."
           rm -f $NOME.parte*

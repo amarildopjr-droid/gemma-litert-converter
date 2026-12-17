@@ -58,7 +58,7 @@ jobs:
           split -b 1900M -d -a 1 "$NOME" "$NOME.parte"
           gh release delete qat-e2b-mtp-teste --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" 2>/dev/null || true
           gh release create qat-e2b-mtp-teste $(ls $NOME.parte*) "$NOME.sha256" conversao-E2B.log auditoria-E2B-mtp-teste.md \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --repo "$GITHUB_REPOSITORY" --prerelease \
             --title "TESTE: Gemma 4 E2B QAT + MTP (rascunhador) com peca otimizada — auditoria: ${{ steps.aud_e2b.outputs.res }}" \
             --notes "EXPERIMENTAL. Conversor com correcao propria (param_tensor do decode copiado para o verify do MTP), mantendo a peca de atencao otimizada para GPU. Auditoria na CPU: ${{ steps.aud_e2b.outputs.res }} (ver auditoria-E2B-mtp-teste.md). A velocidade real na GPU so o celular mede."
           rm -f $NOME $NOME.parte*
@@ -85,7 +85,7 @@ jobs:
           split -b 1900M -d -a 1 "$NOME" "$NOME.parte"
           gh release delete qat-e4b-mtp-teste --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" 2>/dev/null || true
           gh release create qat-e4b-mtp-teste $(ls $NOME.parte*) "$NOME.sha256" conversao-E4B.log auditoria-E4B-mtp-teste.md \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --repo "$GITHUB_REPOSITORY" --prerelease \
             --title "TESTE: Gemma 4 E4B QAT + MTP (rascunhador) com peca otimizada — auditoria: $RES" \
             --notes "EXPERIMENTAL. Feito porque o E2B com a mesma correcao passou na auditoria. Auditoria do E4B na CPU: $RES. A velocidade real na GPU so o celular mede."
           rm -f $NOME $NOME.parte*
