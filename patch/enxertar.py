@@ -25,6 +25,12 @@ if not arqs:
 spec = importlib.util.spec_from_file_location("schema", arqs[0])
 S = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(S)
+# algumas versoes do flatc geram VdataCreator mas chamam VDataCreator (e vice-versa)
+for _n in list(vars(S)):
+    if _n.endswith("Creator"):
+        for _alt in (_n.replace("Vdata", "VData"), _n.replace("VData", "Vdata")):
+            if not hasattr(S, _alt):
+                setattr(S, _alt, getattr(S, _n))
 
 TIPOS = {v: k for k, v in vars(S.AnySectionDataType).items() if not k.startswith("_")}
 

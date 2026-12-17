@@ -29,7 +29,7 @@ jobs:
       - name: Instalar conversor e kit de NPU
         run: |
           python -m pip install -U pip
-          sudo apt-get install -y -q libc++1 libc++abi1 >/dev/null || true
+          sudo apt-get install -y -q libc++1 libc++abi1 libatomic1 >/dev/null || true
           pip install --no-cache-dir -q torch --index-url https://download.pytorch.org/whl/cpu
           pip install --no-cache-dir -q -U litert-torch-nightly "huggingface_hub[cli]"
           pip install --no-cache-dir -q -U ai-edge-litert-nightly || true
