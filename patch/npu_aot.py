@@ -63,7 +63,7 @@ for i, s in enumerate(objs):
         print("  resultado:", str(res)[:400])
     except Exception:
         traceback.print_exc()
-    gerados = [g for g in glob.glob(out + "/**/*.tflite", recursive=True)]
+    gerados = [g for g in glob.glob(out + "/**/*.tflite", recursive=True) if os.path.getsize(g) > 0]
     print("  gerados:", [(os.path.basename(g), os.path.getsize(g)) for g in gerados])
     if gerados:
         g = max(gerados, key=os.path.getsize)
