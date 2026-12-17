@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
   kv8:
@@ -42,7 +43,8 @@ jobs:
           rm -rf gen && mkdir -p gen
           curl -fsSL https://raw.githubusercontent.com/google-ai-edge/LiteRT-LM/main/schema/core/litertlm_header_schema.fbs -o gen/litertlm_header_schema.fbs
           curl -fsSL https://raw.githubusercontent.com/tensorflow/tensorflow/master/tensorflow/compiler/mlir/lite/schema/schema.fbs -o gen/tflite_schema.fbs
-          flatc --python --gen-object-api --gen-onefile -o gen gen/litertlm_header_schema.fbs gen/tflite_schema.fbs
+          flatc --python --gen-object-api --gen-onefile -o gen gen/litertlm_header_schema.fbs
+          flatc --python --gen-object-api --gen-onefile -o gen gen/tflite_schema.fbs || echo "AVISO: flatc da VM nao le o schema novo do TFLite (conserto de reserva indisponivel)"
       - name: Escalas do cache KV do arquivo oficial
         run: |
           set -e
@@ -69,7 +71,7 @@ jobs:
         run: |
           set -o pipefail
           python patch/operacoes.py base-kv8.litertlm gen todas | tee ops.log
-          if grep -qE "STABLEHLO_CUSTOM_CALL=[1-9]" ops.log; then
+          if grep -qE "STABLEHLO_CUSTOM_CALL=[1-9]" ops.log && ls gen/tflite_schema*generated.py >/dev/null 2>&1; then
             python patch/consertar_quant.py base-kv8.litertlm base-kv8-c.litertlm gen escalas-kv.json 2>&1 | tee -a ops.log
             mv base-kv8-c.litertlm base-kv8.litertlm
           fi
@@ -97,3 +99,6 @@ jobs:
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "E2B QAT + MTP formato oficial (cache int8) + rascunhador oficial (TESTE)" \
             --notes "Auditoria: $(cat auditoria-E2B-kv8.resultado 2>/dev/null || echo sem auditoria)" $ARQS
           rm -f "$SAIDA" "$SAIDA".parte* ; rm -rf oficial
+      - name: Desligar a VM se a fila acabou
+        if: always()
+        run: bash patch/desligar_se_vazio.sh

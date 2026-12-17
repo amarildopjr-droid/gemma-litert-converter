@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
   aot:
@@ -61,3 +62,6 @@ jobs:
             --title "Gemma 4 E2B (NPU_Uncompiled do Google) compilado para NPU $SOC (experimental)" \
             --notes "Compilacao AOT do arquivo oficial gemma-4-E2B-it_NPU_Uncompiled.litertlm para Qualcomm $SOC (Hexagon v69). Precisa das bibliotecas da NPU no app (Suriem AI Lab)." $ARQS
           rm -f "$ENT" "$SAIDA" "$SAIDA".parte*
+      - name: Desligar a VM se a fila acabou
+        if: always()
+        run: bash patch/desligar_se_vazio.sh
