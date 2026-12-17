@@ -49,7 +49,7 @@ jobs:
           ( while sleep 60; do echo "[mem $(date +%H:%M)] $(free -g | awk '/Mem/{print "ram usada "$3"G"} /Swap/{print "swap usada "$3"G"}' | tr '\n' ' ')"; done ) &
           echo 1000 | sudo tee /proc/$$/oom_score_adj >/dev/null || true
           OK=0
-          for R in static_wi8_ai16 static_wi8_ai8; do
+          for R in static_wi4_ai16 static_wi4_ai8; do
             echo "===== receita $R ====="
             rm -rf saida && mkdir -p saida
             if nice -n 10 /usr/bin/time -v litert-torch export_hf \
@@ -58,7 +58,7 @@ jobs:
                 --split_cache \
                 --externalize_embedder \
                 --export_vision_encoder=False --export_audio_encoder=False \
-                --prefill_lengths=128 --cache_length=2048 \
+                --prefill_lengths=128 --cache_length=1280 \
                 --quantization_recipe='' \
                 --static_quantization_recipe=$R \
                 --calibration_dataset_dir="$PWD/calib" --calibration_dataset_format=jsonl \
