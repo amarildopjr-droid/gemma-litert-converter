@@ -7,6 +7,7 @@ on:
       - "NPU experimental (E2B QAT para Snapdragon 8+ Gen 1 / SM8475)"
       - "Publicar arquivo ja convertido (maquina propria)"
       - "E2B QAT sem MTP (com a peca de atencao otimizada para GPU)"
+      - "TESTE E2B QAT + MTP (rascunhador) com a peca otimizada (conversor corrigido)"
     types: [completed]
 
 permissions:

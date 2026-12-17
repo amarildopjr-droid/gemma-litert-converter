@@ -1,0 +1,53 @@
+name: TESTE E2B QAT + MTP (rascunhador) com a peca otimizada (conversor corrigido)
+
+on:
+  push:
+    branches: [main]
+    paths: ["gatilho-e2b-mtp-teste.txt"]
+
+permissions:
+  contents: write
+
+jobs:
+  teste:
+    runs-on: self-hosted
+    timeout-minutes: 240
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Instalar conversor
+        run: |
+          python -m pip install -U pip
+          pip install --no-cache-dir -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install --no-cache-dir -q -U litert-torch-nightly "huggingface_hub[cli]"
+          command -v gh || (sudo apt-get update -y && sudo apt-get install -y gh)
+      - name: Converter com a correcao
+        run: |
+          set -o pipefail
+          echo 1000 | sudo tee /proc/$$/oom_score_adj >/dev/null || true
+          rm -rf modelo_qat assistente saida && mkdir -p saida
+          hf download google/gemma-4-E2B-it-qat-q4_0-unquantized --local-dir modelo_qat
+          hf download google/gemma-4-E2B-it-qat-q4_0-unquantized-assistant --local-dir assistente
+          nice -n 10 /usr/bin/time -v python patch/run_export.py export_hf \
+            --model="$PWD/modelo_qat" --assistant_model="$PWD/assistente" --output_dir="$PWD/saida" \
+            --externalize_embedder \
+            --quantization_recipe=dynamic_wi4b32_afp32 --model_dtype=float32 \
+            --jinja_chat_template_override=litert-community/gemma-4-E2B-it-litert-lm 2>&1 | tee conversao-teste.log
+          grep "MTP_PATCH" conversao-teste.log || true
+          rm -rf modelo_qat assistente
+      - name: Publicar (so no GitHub, e teste)
+        run: |
+          NOME=gemma-4-E2B-it-qat-int4-TESTE-mtp-rascunhador-peca-otimizada.litertlm
+          mv "$(ls saida/*.litertlm | head -1)" "$NOME"
+          sha256sum "$NOME" | tee "$NOME.sha256"
+          TAM=$(stat -c %s "$NOME")
+          split -b 1900M -d -a 1 "$NOME" "$NOME.parte"
+          gh release delete qat-e2b-mtp-teste --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" 2>/dev/null || true
+          gh release create qat-e2b-mtp-teste $(ls $NOME.parte*) "$NOME.sha256" conversao-teste.log --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --title "TESTE: Gemma 4 E2B QAT + MTP (rascunhador) com peca otimizada" \
+            --notes "EXPERIMENTAL. Conversor litert-torch com correcao propria (param_tensor copiado do decode para o verify do MTP), mantendo o composto de atencao otimizado para GPU. Pode gerar texto errado: testar com MTP ligado e desligado. Tamanho: $TAM bytes."
+          rm -rf saida $NOME $NOME.parte*

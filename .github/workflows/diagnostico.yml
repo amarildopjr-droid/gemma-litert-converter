@@ -12,6 +12,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+      - uses: actions/checkout@v5
       - run: |
           pip install -q --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
           pip install -q --no-cache-dir -U litert-torch-nightly
@@ -24,3 +25,9 @@ jobs:
           echo "===== sdpa composite (assinatura e mark_inputs) ====="; grep -n "def \|mark_inputs\|mask" experimental/composites/sdpa.py | head -120
           echo "===== attention.py transposed_attention ====="; grep -n "def transposed_attention" -A 80 core/attention.py
           echo "===== gemma4 patch forward (attention) ====="; grep -n "attention_interface\|attention_mask\|def forward" model_ext/gemma4/patch.py | head -60
+          echo "===== teste do patch ====="
+          cd "$GITHUB_WORKSPACE"
+          python -c "import sys; sys.path.insert(0,'patch'); import mtp_patch; mtp_patch.apply()"
+          P2=$(python -c "import litert_torch,os;print(os.path.dirname(litert_torch.__file__))")
+          sed -n 600,720p "$P2/generative/export_hf/core/exportable_module.py"
+          grep -n "param_tensor" "$P2/generative/export_hf/core/exportable_module.py" | head -40
