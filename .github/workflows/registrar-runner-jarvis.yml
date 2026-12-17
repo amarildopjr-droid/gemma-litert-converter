@@ -20,6 +20,10 @@ jobs:
         run: |
           set -e
           test -n "$TOKEN" || { echo "Falta o secret JARVIS_RUNNER_TOKEN"; exit 1; }
+          # aceita o codigo sozinho ou a linha inteira do ./config.sh colada no secret
+          T=$(printf '%s' "$TOKEN" | grep -oE -- '--token[ =]+[A-Za-z0-9]+' | awk '{print $NF}' | sed 's/^--token=//')
+          [ -n "$T" ] || T=$(printf '%s' "$TOKEN" | tr -d '[:space:]')
+          TOKEN="$T"
           D="$HOME/actions-runner-jarvis"
           if [ -f "$D/.runner" ]; then echo "Ja registrado em $D"; sudo "$D/svc.sh" status || true; exit 0; fi
           mkdir -p "$D" && cd "$D"
