@@ -1,0 +1,38 @@
+"""Lista as operacoes (opcodes) de uma parte TFLite de um .litertlm e os alvos de STABLEHLO_CUSTOM_CALL.
+Uso: python operacoes.py ARQ.litertlm GEN_DIR model_type"""
+import collections, glob, importlib.util, struct, sys
+import tflite
+ARQ, GEN, ALVO = sys.argv[1:4]
+p = [x for x in glob.glob(GEN + "/**/*.py", recursive=True) if "header_schema" in x][0]
+sp = importlib.util.spec_from_file_location("schema", p); S = importlib.util.module_from_spec(sp); sp.loader.exec_module(S)
+f = open(ARQ, "rb"); f.seek(24); fim = struct.unpack("<Q", f.read(8))[0]; f.seek(32)
+sm = S.LiteRTLMMetaData.GetRootAs(f.read(fim - 32), 0).SectionMetadata()
+for i in range(sm.ObjectsLength()):
+    o = sm.Objects(i); mt = ""
+    for j in range(o.ItemsLength()):
+        it = o.Items(j)
+        if it.Key() == b"model_type":
+            v = S.StringValue(); t = it.Value(); v.Init(t.Bytes, t.Pos); mt = v.Value().decode()
+    if o.DataType() == S.AnySectionDataType.TFLiteModel and mt == ALVO:
+        f.seek(o.BeginOffset()); buf = f.read(o.EndOffset() - o.BeginOffset()); break
+m = tflite.Model.GetRootAsModel(buf, 0)
+nomes = {v: k for k, v in vars(tflite.BuiltinOperator).items() if not k.startswith("_")}
+cont = collections.Counter(); alvos = collections.Counter()
+for g in range(m.SubgraphsLength()):
+    sg = m.Subgraphs(g)
+    for k in range(sg.OperatorsLength()):
+        op = sg.Operators(k); oc = m.OperatorCodes(op.OpcodeIndex())
+        code = max(oc.BuiltinCode(), oc.DeprecatedBuiltinCode())
+        nome = nomes.get(code, str(code)) if code != 32 else "CUSTOM:" + (oc.CustomCode() or b"").decode()
+        cont[nome] += 1
+        if nome == "STABLEHLO_CUSTOM_CALL":
+            try:
+                bo = op.BuiltinOptions2()
+                o2 = tflite.StablehloCustomCallOptions(); o2.Init(bo.Bytes, bo.Pos)
+                alvos[o2.CallTargetName().decode()] += 1
+            except Exception as e:
+                alvos[f"? {e!r}"[:60]] += 1
+print(f"== {ARQ} [{ALVO}]")
+for n, c in sorted(cont.items()):
+    print(f"  {n:40} {c}")
+print("  alvos STABLEHLO_CUSTOM_CALL:", dict(alvos))
