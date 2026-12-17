@@ -1,0 +1,44 @@
+name: Publicar no Hugging Face (a partir de um release do GitHub)
+
+on:
+  push:
+    branches: [main]
+    paths: ["gatilho-hf.txt"]
+
+permissions:
+  contents: read
+
+jobs:
+  publicar-hf:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ github.token }}
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Liberar disco
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h /
+      - name: Baixar do release, juntar, conferir e enviar
+        run: |
+          set -e
+          test -n "$HF_TOKEN" || { echo "HF_TOKEN nao configurado"; exit 1; }
+          pip install -q -U "huggingface_hub[cli]"
+          # cada linha do gatilho: TAG_DO_RELEASE  REPO_NO_HF  NOME_DO_ARQUIVO  CARTAO
+          grep -v '^#' gatilho-hf.txt | while read -r TAG REPO NOME CARTAO; do
+            [ -z "$TAG" ] && continue
+            echo "===== $TAG -> $REPO ($NOME) ====="
+            rm -rf baixado && mkdir baixado && cd baixado
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$NOME*"
+            ls -la
+            if ls $NOME.parte* >/dev/null 2>&1; then cat $(ls $NOME.parte* | sort) > "$NOME"; rm -f $NOME.parte*; fi
+            sha256sum -c "$NOME.sha256"
+            cd ..
+            mkdir -p envio && rm -rf envio/* && mv "baixado/$NOME" envio/ && cp "cards/$CARTAO" envio/README.md
+            hf repo create "$REPO" --repo-type model -y 2>/dev/null || true
+            hf upload "$REPO" envio . --repo-type model --commit-message "Publica $NOME"
+            echo "Publicado: https://huggingface.co/$REPO"
+            rm -rf envio baixado
+          done
