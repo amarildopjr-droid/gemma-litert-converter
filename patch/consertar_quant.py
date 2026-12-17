@@ -131,6 +131,10 @@ def consertar_tflite(buf):
                 s = grupo_escala.get(raiz(ti))
                 if s is None:
                     sem_escala += 1
+                    if sem_escala <= 6:
+                        viz = [nome(tens[x])[:60] for o2 in sg.operators for x in (list(o2.inputs) + list(o2.outputs))
+                               if ti in list(o2.inputs) + list(o2.outputs)][:8]
+                        print(f"    sem escala: {nome(t)[:70]} shape={list(t.shape)} vizinhos={viz}")
                     continue
         # aplica a escala em todo o grupo
         for i, t in enumerate(tens):
@@ -146,6 +150,15 @@ def consertar_tflite(buf):
             q.zeroPoint = np.array([0], dtype=np.int64)
             q.quantizedDimension = 0
             t.quantization = q
+    # tira os opcodes que nao sao mais usados (o motor tenta registrar todos, ate os sem uso)
+    usados = sorted({op.opcodeIndex for sg in m.subgraphs for op in sg.operators})
+    novo = {v: i for i, v in enumerate(usados)}
+    m.operatorCodes = [codigos[i] for i in usados]
+    for sg in m.subgraphs:
+        for op in sg.operators:
+            op.opcodeIndex = novo[op.opcodeIndex]
+    restam = [code_de(oc) for oc in m.operatorCodes if code_de(oc) == OP.STABLEHLO_CUSTOM_CALL]
+    print(f"  opcodes: {len(codigos)} -> {len(usados)}; custom call restantes: {len(restam)}")
     b = flatbuffers.Builder(len(buf) + (1 << 20))
     b.Finish(m.Pack(b), file_identifier=b"TFL3")
     return bytes(b.Output()), trocas, sem_escala
