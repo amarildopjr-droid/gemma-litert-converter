@@ -1,0 +1,44 @@
+name: Comparar qualidade - Gemma 4 E2B QAT em GGUF (llama.cpp) x litertlm (maquinas do GitHub)
+
+on:
+  push:
+    branches: [main]
+    paths: ["gatilho-comparar-gguf.txt"]
+
+jobs:
+  comparar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Liberar disco
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Compilar llama.cpp (CPU)
+        run: |
+          git clone --depth 1 https://github.com/ggml-org/llama.cpp
+          cmake -S llama.cpp -B lb -DCMAKE_BUILD_TYPE=Release -DLLAMA_CURL=OFF -DGGML_NATIVE=ON -DLLAMA_BUILD_TESTS=OFF
+          cmake --build lb -j 4 --target llama-server
+          (cd llama.cpp && git log -1 --format='llama.cpp %h %cs')
+      - name: Baixar os dois modelos
+        run: |
+          pip install -q -U "huggingface_hub[cli]" litert-lm-api
+          hf download google/gemma-4-E2B-it-qat-q4_0-gguf gemma-4-E2B_q4_0-it.gguf --local-dir m
+          hf download suriem-apps/gemma-4-E2B-it-qat-litertlm gemma-4-E2B-it-qat-int4.litertlm --local-dir m
+          ls -la m
+      - name: Comparar (historia dos 3 porquinhos + perguntas)
+        run: |
+          ./lb/bin/llama-server -m m/gemma-4-E2B_q4_0-it.gguf --port 8088 -c 4096 -t 4 --jinja > server.log 2>&1 &
+          for i in $(seq 1 120); do curl -sf localhost:8088/health >/dev/null && break; sleep 2; done
+          python patch/comparar_gguf.py 8088 m/gemma-4-E2B-it-qat-int4.litertlm
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: comparacao-gguf
+          path: |
+            comparacao-gguf.md
+            server.log
