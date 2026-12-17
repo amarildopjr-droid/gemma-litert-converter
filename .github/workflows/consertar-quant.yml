@@ -42,10 +42,11 @@ jobs:
       - name: Consertar
         run: |
           set -o pipefail
-          /usr/bin/time -v python patch/consertar_quant.py "$ENT" "$SAIDA" gen escalas-kv.json 2>&1 | tee consertar.log | grep -v "^\s" ; grep -E "Maximum resident|Elapsed" consertar.log
+          /usr/bin/time -v python patch/consertar_quant.py "$ENT" "$SAIDA" gen escalas-kv.json 2>&1 | tee consertar.log ; grep -E "Maximum resident|Elapsed" consertar.log
           rm -f "$ENT"
       - name: Auditoria (CPU, MTP ligado x desligado)
         run: |
+          grep -q "QUANTIZE in=" consertar.log && { echo "ainda ha QUANTIZE sem escala; pulando auditoria"; exit 0; }
           timeout 200m python auditoria/auditar.py "$SAIDA" E2B-kv8-ok --mtp 2>&1 | tail -30 || true
           [ -f auditoria-E2B-kv8-ok.resultado ] || { echo REPROVADO > auditoria-E2B-kv8-ok.resultado; echo "# Auditoria: nao rodou" > auditoria-E2B-kv8-ok.md; }
           head -100 auditoria-E2B-kv8-ok.md

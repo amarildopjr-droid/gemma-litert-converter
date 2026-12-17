@@ -214,6 +214,37 @@ def consertar_tflite(buf):
             q.zeroPoint = np.array([0], dtype=np.int64)
             q.quantizedDimension = 0
             t.quantization = q
+    # diagnostico: QUANTIZE que ficaram sem escala (vizinhanca)
+    nomes_op = {v: k for k, v in vars(OP).items() if not k.startswith("_")}
+    mostrados = 0
+    for gi, sg in enumerate(m.subgraphs):
+        tens = sg.tensors
+        prod, cons = {}, {}
+        for k, op in enumerate(sg.operators):
+            for o in (op.outputs if op.outputs is not None else []):
+                prod[o] = (k, op)
+            for x in (op.inputs if op.inputs is not None else []):
+                cons.setdefault(x, []).append((k, op))
+        def tdesc(ti):
+            t = tens[ti]; q = t.quantization
+            sc = float(q.scale[0]) if q is not None and q.scale is not None and len(q.scale) else None
+            return f"t{ti}:{['F32','F16','I32','U8','I64','STR','BOOL','I16','C64','I8'][t.type] if t.type < 10 else t.type}{list(t.shape)} esc={sc}"
+        for k, op in enumerate(sg.operators):
+            if code_de(codigos[op.opcodeIndex]) != OP.QUANTIZE or mostrados >= 3:
+                continue
+            out = op.outputs[0]; t = tens[out]
+            if t.quantization is not None and t.quantization.scale is not None and len(t.quantization.scale):
+                continue
+            mostrados += 1
+            print(f"  [sg{gi} op{k}] QUANTIZE in={tdesc(op.inputs[0])} out={tdesc(out)}")
+            pk = prod.get(op.inputs[0])
+            if pk:
+                print(f"     produtor da entrada: op{pk[0]} {nomes_op.get(code_de(codigos[pk[1].opcodeIndex]))} ins={[tdesc(x) for x in pk[1].inputs if x >= 0][:4]}")
+            for ck, c in cons.get(out, [])[:4]:
+                print(f"     consumidor: op{ck} {nomes_op.get(code_de(codigos[c.opcodeIndex]))} ins={[tdesc(x) for x in c.inputs if x >= 0][:4]} outs={[tdesc(x) for x in c.outputs][:3]}")
+            if not cons.get(out):
+                saidas = [x for x in (sg.outputs if sg.outputs is not None else [])]
+                print(f"     sem consumidor; e saida do subgrafo? {out in list(saidas)}")
     # tira os opcodes que nao sao mais usados (o motor tenta registrar todos, ate os sem uso)
     usados = sorted({op.opcodeIndex for sg in m.subgraphs for op in sg.operators})
     novo = {v: i for i, v in enumerate(usados)}
