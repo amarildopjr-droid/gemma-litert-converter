@@ -1,0 +1,29 @@
+name: Atualizar so o cartao (README) no Hugging Face
+
+on:
+  push:
+    branches: [main]
+    paths: ["gatilho-cartao.txt"]
+
+permissions:
+  contents: read
+
+jobs:
+  cartao:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Enviar README
+        run: |
+          set -e
+          test -n "$HF_TOKEN" || { echo "HF_TOKEN nao configurado"; exit 1; }
+          pip install -q -U "huggingface_hub[cli]"
+          # cada linha: REPO_NO_HF  CARTAO
+          grep -v '^#' gatilho-cartao.txt | while read -r REPO CARTAO; do
+            [ -z "$REPO" ] && continue
+            hf upload "$REPO" "cards/$CARTAO" README.md --repo-type model --commit-message "Corrige descricao: arquivo sem rascunhador MTP"
+            echo "Atualizado: https://huggingface.co/$REPO"
+          done

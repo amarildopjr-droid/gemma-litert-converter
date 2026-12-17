@@ -1,0 +1,3 @@
+# REPO_NO_HF  CARTAO
+suriem-apps/gemma-4-E2B-it-qat-mtp-litertlm e2b-qat-mtp.md
+suriem-apps/gemma-4-E4B-it-qat-mtp-litertlm e4b-qat-mtp.md

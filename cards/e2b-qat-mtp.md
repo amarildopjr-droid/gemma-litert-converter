@@ -7,7 +7,6 @@ tags:
   - gemma4
   - litert-lm
   - qat
-  - mtp
   - on-device
   - android
 language:
@@ -15,19 +14,21 @@ language:
   - en
 ---
 
-# Gemma 4 E2B QAT (int4) + MTP — LiteRT-LM
+# Gemma 4 E2B QAT (int4) — LiteRT-LM (sem rascunhador MTP)
 
-Versão do **Gemma 4 E2B** convertida para **`.litertlm`** (LiteRT-LM) a partir dos pesos de **treino com consciência de quantização (QAT)** do Google ([`google/gemma-4-E2B-it-qat-q4_0-unquantized`](https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-unquantized)), **com o rascunhador MTP** ([`...-assistant`](https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-unquantized-assistant)) incluído para a decodificação especulativa.
+> **Aviso (17/dez/2026):** apesar do "mtp" no nome, este arquivo **não traz o rascunhador MTP**. O conversor atual (litert-torch nightly) exporta só a parte que confere os palpites (`verify`), sem o rascunhador (`tf_lite_mtp_drafter`). Na prática ele funciona **igual à versão sem MTP**: se o app tentar ligar o MTP, não consegue e segue sem ele, sem ganho de velocidade. Estamos tentando incluir o rascunhador; esta página será atualizada se der certo.
+
+Versão do **Gemma 4 E2B** convertida para **`.litertlm`** (LiteRT-LM) a partir dos pesos de **treino com consciência de quantização (QAT)** do Google ([`google/gemma-4-E2B-it-qat-q4_0-unquantized`](https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-unquantized)).
 
 - **Arquivo:** `gemma-4-E2B-it-qat-int4-mtp.litertlm` (~3,1 GB)
 - **Compressão do modelo de texto:** int4 em blocos de 32 (`dynamic_wi4b32_afp32`), a mesma usada no treino QAT
-- **MTP:** incluído. Ligue o MTP no app para acelerar; com ele desligado, o rascunhador não é carregado.
-- **Observação técnica:** convertido com `--use_sdpa_composite=False` (o conversor atual falha na etapa do MTP com o composto de atenção para GPU). Pode ser um pouco mais lento na GPU que um arquivo oficial; compare com e sem MTP.
+- **MTP:** **não funciona** neste arquivo (rascunhador ausente; veja o aviso acima)
+- **Observação técnica:** convertido com `--use_sdpa_composite=False` (sem a peça de atenção otimizada para GPU); pode ser um pouco mais lento na GPU que um arquivo oficial.
 - **Visão e áudio:** incluídos (int8), carregados só quando usados
 
 ## Uso
 
-Funciona em apps que usam LiteRT-LM (por exemplo, o **Suriem AI**), na GPU ou na CPU.
+Funciona em apps que usam LiteRT-LM (por exemplo, o **Suriem AI**), na GPU ou na CPU. Use com o MTP desligado.
 
 ## Licença e origem
 
