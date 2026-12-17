@@ -13,8 +13,22 @@ for i in range(sm.ObjectsLength()):
         it = o.Items(j)
         if it.Key() == b"model_type":
             v = S.StringValue(); t = it.Value(); v.Init(t.Bytes, t.Pos); mt = v.Value().decode()
-    if o.DataType() == S.AnySectionDataType.TFLiteModel and mt == ALVO:
-        f.seek(o.BeginOffset()); buf = f.read(o.EndOffset() - o.BeginOffset()); break
+    if o.DataType() == S.AnySectionDataType.TFLiteModel and (mt == ALVO or ALVO == "todas"):
+        f.seek(o.BeginOffset()); buf = f.read(o.EndOffset() - o.BeginOffset())
+        if ALVO == "todas":
+            mm = tflite.Model.GetRootAsModel(buf, 0)
+            cc = 0
+            for g in range(mm.SubgraphsLength()):
+                sg = mm.Subgraphs(g)
+                for k in range(sg.OperatorsLength()):
+                    oc = mm.OperatorCodes(sg.Operators(k).OpcodeIndex())
+                    if max(oc.BuiltinCode(), oc.DeprecatedBuiltinCode()) == tflite.BuiltinOperator.STABLEHLO_CUSTOM_CALL:
+                        cc += 1
+            print(f"  parte [{i}] {mt}: STABLEHLO_CUSTOM_CALL={cc}")
+            continue
+        break
+if ALVO == "todas":
+    sys.exit(0)
 m = tflite.Model.GetRootAsModel(buf, 0)
 nomes = {v: k for k, v in vars(tflite.BuiltinOperator).items() if not k.startswith("_")}
 cont = collections.Counter(); alvos = collections.Counter()

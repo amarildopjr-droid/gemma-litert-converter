@@ -11,7 +11,6 @@ jobs:
     timeout-minutes: 60
     env:
       GH_TOKEN: ${{ github.token }}
-      HF_TOKEN: ${{ secrets.HF_TOKEN }}
     steps:
       - uses: actions/checkout@v5
       - name: Liberar disco
@@ -22,13 +21,21 @@ jobs:
       - name: Ferramentas
         run: |
           sudo apt-get update -y -q && sudo apt-get install -y -q flatbuffers-compiler
-          pip install -q -U flatbuffers tflite numpy "huggingface_hub[cli]"
+          pip install -q -U flatbuffers tflite numpy
           mkdir -p gen && curl -fsSL https://raw.githubusercontent.com/google-ai-edge/LiteRT-LM/main/schema/core/litertlm_header_schema.fbs -o gen/s.fbs
           flatc --python --gen-object-api --gen-onefile -o gen gen/s.fbs && mv gen/s_generated.py gen/litertlm_header_schema_generated.py
-      - name: kv8
+      - name: Onde sobrou custom call (kv8-ok, todas as partes)
         run: |
-          N=gemma-4-E2B-it-qat-int4-mtp-kv8.litertlm
-          gh release download qat-e2b-mtp-kv8 --repo "$GITHUB_REPOSITORY" --pattern "$N.parte*"
+          N=gemma-4-E2B-it-qat-int4-mtp-kv8-ok.litertlm
+          gh release download qat-e2b-mtp-kv8-ok --repo "$GITHUB_REPOSITORY" --pattern "$N.parte*"
           cat $(ls $N.parte* | sort) > $N && rm -f $N.parte*
-          python patch/operacoes.py $N gen tf_lite_prefill_decode
-          rm -f $N
+          python patch/operacoes.py $N gen todas
+          python patch/operacoes.py $N gen tf_lite_prefill_decode | grep -E "STABLEHLO_CUSTOM|QUANTIZE|alvos|^\s+\[" | head -20
+      - name: NPU - receitas e opcoes de divisao do conversor
+        run: |
+          pip install --no-cache-dir -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install --no-cache-dir -q -U litert-torch-nightly ai-edge-quantizer-nightly 2>/dev/null || pip install --no-cache-dir -q -U litert-torch-nightly
+          SP=$(python -c "import site;print(site.getsitepackages()[0])")
+          echo "== receitas estaticas"; grep -rhoE "static_w[a-z0-9]+_a[a-z0-9]+" "$SP"/litert_torch "$SP"/ai_edge_quantizer* 2>/dev/null | sort | uniq -c | sort -rn | head -30
+          echo "== opcoes de divisao/NPU"; grep -rnE "num_(graph|split|shard|partition)|split_(model|graph|layers)|layers_per_|max_graph|graph_size|npu_split|sharding" --include=*.py "$SP"/litert_torch | grep -v _test | cut -c1-220 | head -40
+          echo "== config NPU"; P="$SP/litert_torch/generative/export_hf/experimental/npu_export/config_manager.py"; [ -f "$P" ] && sed -n 30,120p "$P"
