@@ -26,7 +26,9 @@ jobs:
           python -m pip install -U pip
           pip install --no-cache-dir -q torch --index-url https://download.pytorch.org/whl/cpu
           pip install --no-cache-dir -q -U litert-torch-nightly "huggingface_hub[cli]"
-          pip install --no-cache-dir -q -U "ai-edge-litert-nightly[npu-sdk]" || pip install --no-cache-dir -q -U "ai-edge-litert[npu-sdk]" || true
+          pip install --no-cache-dir -q -U ai-edge-litert-nightly || true
+          # o pacote [npu-sdk] inteiro falhava por causa do kit do Google Tensor (404); instala so o da Qualcomm
+          pip install --no-cache-dir -U ai-edge-litert-sdk-qualcomm-nightly || pip install --no-cache-dir -U ai-edge-litert-sdk-qualcomm || echo "KIT QUALCOMM NAO INSTALOU"
           pip list 2>/dev/null | grep -i -E "litert|qnn|qualcomm|torch " || true
           echo "===== bibliotecas Qualcomm no kit (lado Android/Hexagon) ====="
           SP=$(python -c "import site;print(site.getsitepackages()[0])")
@@ -77,4 +79,6 @@ jobs:
             --notes "Experimental. Compilado para a NPU Qualcomm $SOC (Hexagon v69) com quantizacao estatica $R e calibracao simples. So texto. Precisa das bibliotecas da NPU no app (Suriem AI Lab). Tamanho: $TAM bytes."
       - name: Guardar log em caso de falha
         if: failure()
-        run: for f in npu-*.log; do echo "== $f"; tail -n 60 "$f"; done || true
+        run: |
+          for f in npu-*.log; do echo "== $f"; tail -n 60 "$f"; done || true
+          for f in /tmp/tmp*.error; do echo "== $f"; tail -n 80 "$f"; done 2>/dev/null || true
