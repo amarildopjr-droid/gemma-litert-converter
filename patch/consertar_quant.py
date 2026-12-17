@@ -1,0 +1,222 @@
+"""Troca quant.quantize / quant.dequantize (STABLEHLO_CUSTOM_CALL) por QUANTIZE / DEQUANTIZE padrao.
+
+O conversor nightly escreve o cache KV int8 com custom calls que o motor LiteRT-LM nao conhece
+("Didn't find op for builtin opcode STABLEHLO_CUSTOM_CALL") e sem as escalas nos tensores.
+Aqui: (1) trocamos o opcode pelos builtins QUANTIZE/DEQUANTIZE, (2) colocamos a escala int8 de
+cada camada (a mesma do arquivo oficial) em todos os tensores int8 ligados ao cache daquela camada.
+
+Uso: python consertar_quant.py ENTRADA.litertlm SAIDA.litertlm GEN_DIR escalas-kv.json
+  GEN_DIR: codigo gerado pelo flatc (--python --gen-object-api --gen-onefile) de
+           litertlm_header_schema.fbs e do schema.fbs do TFLite (arquivo *schema*tfl*/tflite*).
+"""
+import glob, hashlib, importlib.util, json, os, re, struct, sys
+
+import flatbuffers
+import numpy as np
+
+ENT, SAI, GEN, ESC = sys.argv[1:5]
+BLOCK, HDR_BEGIN, HDR_END_LOC, MAGIC = 16 * 1024, 32, 24, b"LITERTLM"
+
+
+def carregar(trecho):
+    arqs = [p for p in glob.glob(os.path.join(GEN, "*.py")) if trecho in os.path.basename(p)]
+    assert arqs, f"codigo gerado '{trecho}' nao achado em {GEN}: {os.listdir(GEN)}"
+    sp = importlib.util.spec_from_file_location(trecho, arqs[0])
+    m = importlib.util.module_from_spec(sp)
+    sp.loader.exec_module(m)
+    for n in list(vars(m)):
+        if n.endswith("Creator"):
+            for alt in (n.replace("Vdata", "VData"), n.replace("VData", "Vdata")):
+                if not hasattr(m, alt):
+                    setattr(m, alt, getattr(m, n))
+    return m
+
+
+H = carregar("litertlm_header")
+T = carregar("tflite_schema")
+OP = T.BuiltinOperator
+escalas = {int(k): (float(v[0]), float(v[1])) for k, v in json.load(open(ESC))["scales"].items()}
+INT8 = T.TensorType.INT8
+NOME_KV = re.compile(r"kv_cache_([kv])_(\d+)")
+
+
+def nome(t):
+    n = t.name
+    return n.decode() if isinstance(n, bytes) else (n or "")
+
+
+def consertar_tflite(buf):
+    m = T.ModelT.InitFromObj(T.Model.GetRootAs(buf, 0))
+    codigos = m.operatorCodes
+
+    def code_de(oc):
+        return max(oc.builtinCode or 0, oc.deprecatedBuiltinCode or 0)
+
+    def idx_code(builtin):
+        for i, oc in enumerate(codigos):
+            if code_de(oc) == builtin:
+                return i
+        oc = T.OperatorCodeT()
+        oc.builtinCode = builtin
+        oc.deprecatedBuiltinCode = min(builtin, 127)
+        oc.version = 1
+        codigos.append(oc)
+        return len(codigos) - 1
+
+    i_q, i_dq = idx_code(OP.QUANTIZE), idx_code(OP.DEQUANTIZE)
+    trocas = {"quant.quantize": 0, "quant.dequantize": 0}
+    sem_escala = 0
+    for sg in m.subgraphs:
+        # 1) troca os opcodes
+        for op in sg.operators:
+            oc = codigos[op.opcodeIndex]
+            if code_de(oc) != OP.STABLEHLO_CUSTOM_CALL:
+                continue
+            opts = op.builtinOptions2
+            alvo = getattr(opts, "callTargetName", None)
+            alvo = alvo.decode() if isinstance(alvo, bytes) else alvo
+            if alvo not in trocas:
+                continue
+            op.opcodeIndex = i_q if alvo == "quant.quantize" else i_dq
+            op.builtinOptions2Type = 0
+            op.builtinOptions2 = None
+            op.builtinOptionsType = 0
+            op.builtinOptions = None
+            trocas[alvo] += 1
+        # 2) grupos de tensores int8 ligados entre si (o cache de cada camada passa por
+        #    DUS/reshape/slice/transpose... sempre em int8) recebem a escala da camada
+        pai = {}
+
+        def raiz(x):
+            while pai.get(x, x) != x:
+                pai[x] = pai.get(pai[x], pai[x])
+                x = pai[x]
+            return x
+
+        def junta(a, b):
+            ra, rb = raiz(a), raiz(b)
+            if ra != rb:
+                pai[ra] = rb
+
+        tens = sg.tensors
+        for op in sg.operators:
+            c = code_de(codigos[op.opcodeIndex])
+            if c in (OP.QUANTIZE, OP.DEQUANTIZE):
+                continue
+            ins = [i for i in (op.inputs if op.inputs is not None else []) if i >= 0 and tens[i].type == INT8]
+            outs = [o for o in (op.outputs if op.outputs is not None else []) if o >= 0 and tens[o].type == INT8]
+            todos = ins + outs
+            for a in todos[1:]:
+                junta(todos[0], a)
+        grupo_escala = {}
+        for i, t in enumerate(tens):
+            if t.type != INT8:
+                continue
+            r = NOME_KV.search(nome(t))
+            if r:
+                s = escalas.get(int(r.group(2)))
+                if s:
+                    grupo_escala.setdefault(raiz(i), s[0] if r.group(1) == "k" else s[1])
+        for op in sg.operators:
+            c = code_de(codigos[op.opcodeIndex])
+            if c not in (OP.QUANTIZE, OP.DEQUANTIZE):
+                continue
+            alvos = list(op.outputs) if c == OP.QUANTIZE else list(op.inputs)
+            for ti in alvos:
+                t = tens[ti]
+                if t.type != INT8:
+                    continue
+                if t.quantization is not None and t.quantization.scale is not None and len(t.quantization.scale):
+                    continue
+                s = grupo_escala.get(raiz(ti))
+                if s is None:
+                    sem_escala += 1
+                    continue
+        # aplica a escala em todo o grupo
+        for i, t in enumerate(tens):
+            if t.type != INT8:
+                continue
+            s = grupo_escala.get(raiz(i))
+            if s is None:
+                continue
+            if t.quantization is not None and t.quantization.scale is not None and len(t.quantization.scale):
+                continue
+            q = T.QuantizationParametersT()
+            q.scale = np.array([s], dtype=np.float32)
+            q.zeroPoint = np.array([0], dtype=np.int64)
+            q.quantizedDimension = 0
+            t.quantization = q
+    b = flatbuffers.Builder(len(buf) + (1 << 20))
+    b.Finish(m.Pack(b), file_identifier=b"TFL3")
+    return bytes(b.Output()), trocas, sem_escala
+
+
+def ler_cab(f):
+    f.seek(0)
+    assert f.read(8) == MAGIC
+    versao = struct.unpack("<III", f.read(12))
+    f.seek(HDR_END_LOC)
+    fim = struct.unpack("<Q", f.read(8))[0]
+    f.seek(HDR_BEGIN)
+    return versao, H.LiteRTLMMetaDataT.InitFromObj(H.LiteRTLMMetaData.GetRootAs(f.read(fim - HDR_BEGIN), 0))
+
+
+def chave(kv):
+    return kv.key.decode() if isinstance(kv.key, bytes) else kv.key
+
+
+def model_type(sec):
+    for kv in sec.items or []:
+        if chave(kv) == "model_type":
+            v = kv.value.value
+            return v.decode() if isinstance(v, bytes) else v
+    return ""
+
+
+arred = lambda x: (x + BLOCK - 1) // BLOCK * BLOCK
+
+with open(ENT, "rb") as f:
+    versao, meta = ler_cab(f)
+    novos = {}
+    for i, s in enumerate(meta.sectionMetadata.objects):
+        if s.dataType == H.AnySectionDataType.TFLiteModel and model_type(s) == "tf_lite_prefill_decode":
+            f.seek(s.beginOffset)
+            dados, trocas, sem = consertar_tflite(f.read(s.endOffset - s.beginOffset))
+            print(f"parte [{i}] prefill_decode: trocas={trocas} tensores sem escala={sem}")
+            novos[i] = dados
+    assert novos, "nenhuma parte prefill_decode"
+    fontes = [(s.beginOffset, s.endOffset) for s in meta.sectionMetadata.objects]
+    for s in meta.sectionMetadata.objects:
+        for kv in s.items or []:
+            if chave(kv) == "sha256":
+                kv.value.value = "0" * 64
+        s.beginOffset = s.endOffset = 1
+
+    def empacotar():
+        b = flatbuffers.Builder(BLOCK)
+        b.Finish(meta.Pack(b))
+        return bytes(b.Output())
+
+    reservado = arred(HDR_BEGIN + len(empacotar()) + 4096)
+    with open(SAI, "wb") as out:
+        pos = reservado
+        for i, (s, (ini, fim)) in enumerate(zip(meta.sectionMetadata.objects, fontes)):
+            out.seek(pos)
+            h = hashlib.sha256()
+            if i in novos:
+                h.update(novos[i]); out.write(novos[i]); tam = len(novos[i])
+            else:
+                f.seek(ini); falta = fim - ini; tam = falta
+                while falta:
+                    bl = f.read(min(falta, 64 << 20)); h.update(bl); out.write(bl); falta -= len(bl)
+            s.beginOffset, s.endOffset = pos, pos + tam
+            for kv in s.items or []:
+                if chave(kv) == "sha256":
+                    kv.value.value = h.hexdigest()
+            pos = arred(s.endOffset)
+        cab = empacotar()
+        assert HDR_BEGIN + len(cab) <= reservado
+        out.seek(0); out.write(MAGIC + struct.pack("<III", *versao))
+        out.seek(HDR_END_LOC); out.write(struct.pack("<Q", HDR_BEGIN + len(cab)))
+        out.seek(HDR_BEGIN); out.write(cab)
+print(f"OK: {SAI} ({os.path.getsize(SAI) / 1e9:.2f} GB)")

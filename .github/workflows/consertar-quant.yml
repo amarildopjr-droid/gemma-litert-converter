@@ -1,0 +1,64 @@
+name: Consertar quantize do cache int8 (kv8) e auditar (maquinas do GitHub)
+
+on:
+  push:
+    branches: [main]
+    paths: ["gatilho-consertar.txt"]
+
+permissions:
+  contents: write
+
+jobs:
+  consertar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ENT: gemma-4-E2B-it-qat-int4-mtp-kv8.litertlm
+      SAIDA: gemma-4-E2B-it-qat-int4-mtp-kv8-ok.litertlm
+      TAG: qat-e2b-mtp-kv8-ok
+    steps:
+      - uses: actions/checkout@v5
+      - name: Liberar disco
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Ferramentas
+        run: |
+          sudo apt-get update -y -q && sudo apt-get install -y -q flatbuffers-compiler
+          pip install -q -U flatbuffers numpy
+          pip install -q -U litert-lm-api || echo "AVISO: litert-lm-api nao instalou"
+          mkdir -p gen
+          curl -fsSL https://raw.githubusercontent.com/google-ai-edge/LiteRT-LM/main/schema/core/litertlm_header_schema.fbs -o gen/litertlm_header_schema.fbs
+          curl -fsSL https://raw.githubusercontent.com/tensorflow/tensorflow/master/tensorflow/compiler/mlir/lite/schema/schema.fbs -o gen/tflite_schema.fbs
+          flatc --python --gen-object-api --gen-onefile -o gen gen/litertlm_header_schema.fbs gen/tflite_schema.fbs
+          ls gen
+      - name: Baixar o kv8 e as escalas
+        run: |
+          set -e
+          gh release download qat-e2b-mtp-kv8 --repo "$GITHUB_REPOSITORY" --pattern "$ENT.parte*" --pattern "escalas-kv.json"
+          cat $(ls $ENT.parte* | sort) > $ENT && rm -f $ENT.parte*
+      - name: Consertar
+        run: |
+          set -o pipefail
+          /usr/bin/time -v python patch/consertar_quant.py "$ENT" "$SAIDA" gen escalas-kv.json 2>&1 | tee consertar.log | grep -v "^\s" ; grep -E "Maximum resident|Elapsed" consertar.log
+          rm -f "$ENT"
+      - name: Auditoria (CPU, MTP ligado x desligado)
+        run: |
+          timeout 200m python auditoria/auditar.py "$SAIDA" E2B-kv8-ok --mtp 2>&1 | tail -30 || true
+          [ -f auditoria-E2B-kv8-ok.resultado ] || { echo REPROVADO > auditoria-E2B-kv8-ok.resultado; echo "# Auditoria: nao rodou" > auditoria-E2B-kv8-ok.md; }
+          head -100 auditoria-E2B-kv8-ok.md
+      - name: Publicar (so no GitHub, para teste)
+        if: always()
+        run: |
+          gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" -y --cleanup-tag 2>/dev/null || true
+          ARQS=""
+          for f in consertar.log auditoria-E2B-kv8-ok.md; do [ -f "$f" ] && ARQS="$ARQS $f"; done
+          if [ -f "$SAIDA" ]; then
+            sha256sum "$SAIDA" > "$SAIDA.sha256"
+            split -b 1900m -d -a 1 "$SAIDA" "$SAIDA.parte"
+            ARQS="$ARQS $SAIDA.sha256 $(ls $SAIDA.parte*)"
+          fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "E2B QAT + MTP (cache int8 consertado) + rascunhador oficial (TESTE)" \
+            --notes "Auditoria: $(cat auditoria-E2B-kv8-ok.resultado 2>/dev/null || echo sem auditoria)" $ARQS
