@@ -28,9 +28,9 @@ def _fix(res):
                 continue
             vin = dict(vin)
             vin["param_tensor"] = din["param_tensor"]
-            if isinstance(vdyn, dict):
+            if isinstance(vdyn, dict) and vdyn and isinstance(ddyn, dict) and "param_tensor" in ddyn:
                 vdyn = dict(vdyn)
-                vdyn["param_tensor"] = ddyn.get("param_tensor") if isinstance(ddyn, dict) else None
+                vdyn["param_tensor"] = ddyn["param_tensor"]
             res[k] = (vin, vdyn)
             print(f"[MTP_PATCH] param_tensor copiado de decode para {k}", file=sys.stderr, flush=True)
     except Exception as e:  # nunca derruba a conversao

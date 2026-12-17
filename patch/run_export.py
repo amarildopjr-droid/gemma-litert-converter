@@ -2,6 +2,8 @@ import sys
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
 import mtp_patch
 mtp_patch.apply()
-from litert_torch.cli import main
+from importlib.metadata import entry_points
+ep = [e for e in entry_points(group="console_scripts") if e.name == "litert-torch"][0]
+print(f"[MTP_PATCH] usando {ep.value}", file=sys.stderr, flush=True)
 sys.argv = ["litert-torch"] + sys.argv[1:]
-sys.exit(main())
+sys.exit(ep.load()())
