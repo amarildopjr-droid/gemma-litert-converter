@@ -65,195 +65,118 @@ def consertar_tflite(buf):
 
     i_q, i_dq = idx_code(OP.QUANTIZE), idx_code(OP.DEQUANTIZE)
     trocas = {"quant.quantize": 0, "quant.dequantize": 0}
-    sem_escala = 0
+    # A) troca os opcodes
     for sg in m.subgraphs:
-        # 1) troca os opcodes
         for op in sg.operators:
-            oc = codigos[op.opcodeIndex]
-            if code_de(oc) != OP.STABLEHLO_CUSTOM_CALL:
+            if code_de(codigos[op.opcodeIndex]) != OP.STABLEHLO_CUSTOM_CALL:
                 continue
-            opts = op.builtinOptions2
-            alvo = getattr(opts, "callTargetName", None)
+            alvo = getattr(op.builtinOptions2, "callTargetName", None)
             alvo = alvo.decode() if isinstance(alvo, bytes) else alvo
             if alvo not in trocas:
                 continue
             op.opcodeIndex = i_q if alvo == "quant.quantize" else i_dq
-            op.builtinOptions2Type = 0
-            op.builtinOptions2 = None
-            op.builtinOptionsType = 0
-            op.builtinOptions = None
+            op.builtinOptions2Type = 0; op.builtinOptions2 = None
+            op.builtinOptionsType = 0; op.builtinOptions = None
             trocas[alvo] += 1
-        # 2) grupos de tensores int8 ligados entre si (o cache de cada camada passa por
-        #    DUS/reshape/slice/transpose... sempre em int8) recebem a escala da camada
-        pai = {}
 
-        def raiz(x):
-            while pai.get(x, x) != x:
-                pai[x] = pai.get(pai[x], pai[x])
-                x = pai[x]
-            return x
+    def tem_escala(t):
+        q = t.quantization
+        return q is not None and q.scale is not None and len(q.scale) > 0
 
-        def junta(a, b):
-            ra, rb = raiz(a), raiz(b)
-            if ra != rb:
-                pai[ra] = rb
+    def por_escala(t, s):
+        q = T.QuantizationParametersT()
+        q.scale = np.array([s], dtype=np.float32)
+        q.zeroPoint = np.array([0], dtype=np.int64)
+        q.quantizedDimension = 0
+        t.quantization = q
 
-        tens = sg.tensors
-        for op in sg.operators:
-            c = code_de(codigos[op.opcodeIndex])
-            if c in (OP.QUANTIZE, OP.DEQUANTIZE):
-                continue
-            ins = [i for i in (op.inputs if op.inputs is not None else []) if i >= 0 and tens[i].type == INT8]
-            outs = [o for o in (op.outputs if op.outputs is not None else []) if o >= 0 and tens[o].type == INT8]
-            todos = ins + outs
-            for a in todos[1:]:
-                junta(todos[0], a)
-        grupo_escala = {}
-        # nomes das assinaturas (kv_cache_k_13 etc.) apontam para os tensores de entrada/saida
-        gi = m.subgraphs.index(sg)
-        for sd in (m.signatureDefs or []):
-            if sd.subgraphIndex != gi:
-                continue
-            for tm in list(sd.inputs or []) + list(sd.outputs or []):
-                nm = tm.name.decode() if isinstance(tm.name, bytes) else tm.name
-                r = NOME_KV.search(nm or "")
-                if r and tens[tm.tensorIndex].type == INT8 and int(r.group(2)) in escalas:
+    def escala(t):
+        return float(t.quantization.scale[0]) if tem_escala(t) else None
+
+    # B) escalas pelos nomes das assinaturas (kv_cache_k_N / kv_cache_v_N)
+    for sd in (m.signatureDefs or []):
+        sg = m.subgraphs[sd.subgraphIndex]
+        for tm in list(sd.inputs or []) + list(sd.outputs or []):
+            nm = tm.name.decode() if isinstance(tm.name, bytes) else (tm.name or "")
+            r = NOME_KV.search(nm)
+            t = sg.tensors[tm.tensorIndex]
+            if r and t.type == INT8 and int(r.group(2)) in escalas and not tem_escala(t):
+                sk, sv = escalas[int(r.group(2))]
+                por_escala(t, sk if r.group(1) == "k" else sv)
+    for t_sg in m.subgraphs:
+        for t in t_sg.tensors:
+            if t.type == INT8 and not tem_escala(t):
+                r = NOME_KV.search(nome(t))
+                if r and int(r.group(2)) in escalas:
                     sk, sv = escalas[int(r.group(2))]
-                    grupo_escala.setdefault(raiz(tm.tensorIndex), sk if r.group(1) == "k" else sv)
-        for i, t in enumerate(tens):
-            if t.type != INT8:
-                continue
-            r = NOME_KV.search(nome(t))
-            if r:
-                s = escalas.get(int(r.group(2)))
-                if s:
-                    grupo_escala.setdefault(raiz(i), s[0] if r.group(1) == "k" else s[1])
-        # QUANTIZE sem escala: volta pelo caminho float ate achar o DEQUANTIZE da mesma camada
-        produtor = {}
-        for op in sg.operators:
-            for o in (op.outputs if op.outputs is not None else []):
-                produtor[o] = op
-        def escala_de(ti):
-            t = tens[ti]
-            if t.quantization is not None and t.quantization.scale is not None and len(t.quantization.scale):
-                return float(t.quantization.scale[0])
-            return grupo_escala.get(raiz(ti))
-        consumidores = {}
-        for op in sg.operators:
-            for x in (op.inputs if op.inputs is not None else []):
-                consumidores.setdefault(x, []).append(op)
-        for op in sg.operators:
-            if code_de(codigos[op.opcodeIndex]) != OP.QUANTIZE:
-                continue
-            out = op.outputs[0]
-            # primeiro: algum tensor int8 adiante (no mesmo caminho int8) ja tem escala?
-            if escala_de(out) is None:
-                fila, vistos = [out], set()
-                while fila and len(vistos) < 200:
-                    ti = fila.pop(0)
-                    if ti in vistos:
-                        continue
-                    vistos.add(ti)
-                    e = escala_de(ti)
-                    if e is not None and ti != out:
-                        grupo_escala[raiz(out)] = e
-                        break
-                    for c2 in consumidores.get(ti, []):
-                        if code_de(codigos[c2.opcodeIndex]) in (OP.QUANTIZE, OP.DEQUANTIZE):
+                    por_escala(t, sk if r.group(1) == "k" else sv)
+
+    # C/D) propaga: (1) por caminhos entre tensores int8 (qualquer op, nos dois sentidos),
+    #      (2) Q->DQ (mesma escala), (3) do chamador para o subgrafo de decomposicao (e volta)
+    for rodada in range(12):
+        mudou = 0
+        for gi, sg in enumerate(m.subgraphs):
+            tens = sg.tensors
+            for op in sg.operators:
+                c = code_de(codigos[op.opcodeIndex])
+                ins = [i for i in (op.inputs if op.inputs is not None else []) if i >= 0]
+                outs = [o for o in (op.outputs if op.outputs is not None else []) if o >= 0]
+                if c == OP.STABLEHLO_COMPOSITE:
+                    sub = getattr(op.builtinOptions2, "decompositionSubgraphIndex", None)
+                    if sub is not None and 0 <= sub < len(m.subgraphs):
+                        ssg = m.subgraphs[sub]
+                        for lado_c, lado_s in ((ins, list(ssg.inputs or [])), (outs, list(ssg.outputs or []))):
+                            for a, bidx in zip(lado_c, lado_s):
+                                ta, tb = tens[a], ssg.tensors[bidx]
+                                if ta.type == INT8 and tb.type == INT8:
+                                    if tem_escala(ta) and not tem_escala(tb):
+                                        por_escala(tb, escala(ta)); mudou += 1
+                                    elif tem_escala(tb) and not tem_escala(ta):
+                                        por_escala(ta, escala(tb)); mudou += 1
+                    continue
+                if c in (OP.QUANTIZE, OP.DEQUANTIZE):
+                    continue
+                i8 = [x for x in ins + outs if tens[x].type == INT8]
+                conhecida = next((escala(tens[x]) for x in i8 if tem_escala(tens[x])), None)
+                if conhecida is not None:
+                    for x in i8:
+                        if not tem_escala(tens[x]):
+                            por_escala(tens[x], conhecida); mudou += 1
+            # QUANTIZE sem escala: segue adiante (por qualquer op) ate um int8 com escala
+            cons = {}
+            for op in sg.operators:
+                for x in (op.inputs if op.inputs is not None else []):
+                    cons.setdefault(x, []).append(op)
+            for op in sg.operators:
+                c = code_de(codigos[op.opcodeIndex])
+                if c == OP.QUANTIZE and not tem_escala(tens[op.outputs[0]]):
+                    fila, vistos = [op.outputs[0]], set()
+                    while fila and len(vistos) < 60:
+                        ti = fila.pop(0)
+                        if ti in vistos:
                             continue
-                        fila.extend(o for o in (c2.outputs if c2.outputs is not None else []) if tens[o].type == INT8)
-            if escala_de(out) is not None:
-                continue
-            fila, vistos, achou = [op.inputs[0]], set(), None
-            while fila and achou is None and len(vistos) < 400:
-                ti = fila.pop(0)
-                if ti in vistos or ti < 0:
-                    continue
-                vistos.add(ti)
-                p = produtor.get(ti)
-                if p is None:
-                    continue
-                if code_de(codigos[p.opcodeIndex]) == OP.DEQUANTIZE:
-                    e = escala_de(p.inputs[0])
-                    if e is not None:
-                        achou = e
-                        break
-                fila.extend(x for x in (p.inputs if p.inputs is not None else []) if x >= 0)
-            if achou is not None:
-                grupo_escala[raiz(out)] = achou
-        for op in sg.operators:
-            c = code_de(codigos[op.opcodeIndex])
-            if c not in (OP.QUANTIZE, OP.DEQUANTIZE):
-                continue
-            alvos = list(op.outputs) if c == OP.QUANTIZE else list(op.inputs)
-            for ti in alvos:
-                t = tens[ti]
-                if t.type != INT8:
-                    continue
-                if t.quantization is not None and t.quantization.scale is not None and len(t.quantization.scale):
-                    continue
-                s = grupo_escala.get(raiz(ti))
-                if s is None:
-                    sem_escala += 1
-                    if sem_escala <= 6:
-                        viz = [nome(tens[x])[:60] for o2 in sg.operators for x in (list(o2.inputs) + list(o2.outputs))
-                               if ti in list(o2.inputs) + list(o2.outputs)][:8]
-                        print(f"    sem escala: {nome(t)[:70]} shape={list(t.shape)} vizinhos={viz}")
-                    continue
-        # aplica a escala em todo o grupo
-        for i, t in enumerate(tens):
-            if t.type != INT8:
-                continue
-            s = grupo_escala.get(raiz(i))
-            if s is None:
-                continue
-            if t.quantization is not None and t.quantization.scale is not None and len(t.quantization.scale):
-                continue
-            q = T.QuantizationParametersT()
-            q.scale = np.array([s], dtype=np.float32)
-            q.zeroPoint = np.array([0], dtype=np.int64)
-            q.quantizedDimension = 0
-            t.quantization = q
-    # diagnostico: QUANTIZE que ficaram sem escala (vizinhanca)
-    nomes_op = {v: k for k, v in vars(OP).items() if not k.startswith("_")}
-    mostrados = 0
-    for gi, sg in enumerate(m.subgraphs):
-        tens = sg.tensors
-        prod, cons = {}, {}
-        for k, op in enumerate(sg.operators):
-            for o in (op.outputs if op.outputs is not None else []):
-                prod[o] = (k, op)
-            for x in (op.inputs if op.inputs is not None else []):
-                cons.setdefault(x, []).append((k, op))
-        def tdesc(ti):
-            t = tens[ti]; q = t.quantization
-            sc = float(q.scale[0]) if q is not None and q.scale is not None and len(q.scale) else None
-            return f"t{ti}:{['F32','F16','I32','U8','I64','STR','BOOL','I16','C64','I8'][t.type] if t.type < 10 else t.type}{list(t.shape)} esc={sc}"
-        for k, op in enumerate(sg.operators):
-            if code_de(codigos[op.opcodeIndex]) != OP.QUANTIZE or mostrados >= 3:
-                continue
-            out = op.outputs[0]; t = tens[out]
-            if t.quantization is not None and t.quantization.scale is not None and len(t.quantization.scale):
-                continue
-            mostrados += 1
-            print(f"  [sg{gi} op{k}] QUANTIZE in={tdesc(op.inputs[0])} out={tdesc(out)}")
-            pk = prod.get(op.inputs[0])
-            if pk:
-                print(f"     produtor da entrada: op{pk[0]} {nomes_op.get(code_de(codigos[pk[1].opcodeIndex]))} ins={[tdesc(x) for x in pk[1].inputs if x >= 0][:4]}")
-            for ck, c in cons.get(out, [])[:4]:
-                print(f"     consumidor: op{ck} {nomes_op.get(code_de(codigos[c.opcodeIndex]))} ins={[tdesc(x) for x in c.inputs if x >= 0][:4]} outs={[tdesc(x) for x in c.outputs][:3]}")
-            if not cons.get(out):
-                saidas = [x for x in (sg.outputs if sg.outputs is not None else [])]
-                print(f"     sem consumidor; e saida do subgrafo? {out in list(saidas)}")
-    # tira os opcodes que nao sao mais usados (o motor tenta registrar todos, ate os sem uso)
+                        vistos.add(ti)
+                        if ti != op.outputs[0] and tens[ti].type == INT8 and tem_escala(tens[ti]):
+                            por_escala(tens[op.outputs[0]], escala(tens[ti])); mudou += 1
+                            break
+                        for c2 in cons.get(ti, []):
+                            fila.extend(o for o in (c2.outputs if c2.outputs is not None else []) if o >= 0)
+                if c == OP.DEQUANTIZE and not tem_escala(tens[op.inputs[0]]):
+                    pass
+        if not mudou:
+            break
+
+    sem_escala = sum(1 for sg in m.subgraphs for op in sg.operators
+                     if code_de(codigos[op.opcodeIndex]) in (OP.QUANTIZE, OP.DEQUANTIZE)
+                     and not tem_escala(sg.tensors[(op.outputs if code_de(codigos[op.opcodeIndex]) == OP.QUANTIZE else op.inputs)[0]]))
+    # tira os opcodes que nao sao mais usados (o motor tenta registrar todos)
     usados = sorted({op.opcodeIndex for sg in m.subgraphs for op in sg.operators})
     novo = {v: i for i, v in enumerate(usados)}
     m.operatorCodes = [codigos[i] for i in usados]
     for sg in m.subgraphs:
         for op in sg.operators:
             op.opcodeIndex = novo[op.opcodeIndex]
-    restam = [code_de(oc) for oc in m.operatorCodes if code_de(oc) == OP.STABLEHLO_CUSTOM_CALL]
-    print(f"  opcodes: {len(codigos)} -> {len(usados)}; custom call restantes: {len(restam)}")
+    print(f"  rodadas de propagacao: {rodada + 1}; opcodes {len(codigos)} -> {len(usados)}")
     b = flatbuffers.Builder(len(buf) + (1 << 20))
     b.Finish(m.Pack(b), file_identifier=b"TFL3")
     return bytes(b.Output()), trocas, sem_escala

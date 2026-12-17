@@ -46,7 +46,7 @@ jobs:
           rm -f "$ENT"
       - name: Auditoria (CPU, MTP ligado x desligado)
         run: |
-          grep -q "QUANTIZE in=" consertar.log && { echo "ainda ha QUANTIZE sem escala; pulando auditoria"; exit 0; }
+          grep -q "sem escala=[1-9]" consertar.log && { echo "ainda ha QUANTIZE sem escala; pulando auditoria"; exit 0; }
           timeout 200m python auditoria/auditar.py "$SAIDA" E2B-kv8-ok --mtp 2>&1 | tail -30 || true
           [ -f auditoria-E2B-kv8-ok.resultado ] || { echo REPROVADO > auditoria-E2B-kv8-ok.resultado; echo "# Auditoria: nao rodou" > auditoria-E2B-kv8-ok.md; }
           head -100 auditoria-E2B-kv8-ok.md
