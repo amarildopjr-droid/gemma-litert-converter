@@ -128,6 +128,39 @@ def consertar_tflite(buf):
                 s = escalas.get(int(r.group(2)))
                 if s:
                     grupo_escala.setdefault(raiz(i), s[0] if r.group(1) == "k" else s[1])
+        # QUANTIZE sem escala: volta pelo caminho float ate achar o DEQUANTIZE da mesma camada
+        produtor = {}
+        for op in sg.operators:
+            for o in (op.outputs if op.outputs is not None else []):
+                produtor[o] = op
+        def escala_de(ti):
+            t = tens[ti]
+            if t.quantization is not None and t.quantization.scale is not None and len(t.quantization.scale):
+                return float(t.quantization.scale[0])
+            return grupo_escala.get(raiz(ti))
+        for op in sg.operators:
+            if code_de(codigos[op.opcodeIndex]) != OP.QUANTIZE:
+                continue
+            out = op.outputs[0]
+            if escala_de(out) is not None:
+                continue
+            fila, vistos, achou = [op.inputs[0]], set(), None
+            while fila and achou is None and len(vistos) < 400:
+                ti = fila.pop(0)
+                if ti in vistos or ti < 0:
+                    continue
+                vistos.add(ti)
+                p = produtor.get(ti)
+                if p is None:
+                    continue
+                if code_de(codigos[p.opcodeIndex]) == OP.DEQUANTIZE:
+                    e = escala_de(p.inputs[0])
+                    if e is not None and list(tens[p.inputs[0]].shape) == list(tens[out].shape):
+                        achou = e
+                        break
+                fila.extend(x for x in (p.inputs if p.inputs is not None else []) if x >= 0)
+            if achou is not None:
+                grupo_escala[raiz(out)] = achou
         for op in sg.operators:
             c = code_de(codigos[op.opcodeIndex])
             if c not in (OP.QUANTIZE, OP.DEQUANTIZE):
