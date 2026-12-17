@@ -29,7 +29,19 @@ for g in range(m.SubgraphsLength()):
             try:
                 bo = op.BuiltinOptions2()
                 o2 = tflite.StablehloCustomCallOptions(); o2.Init(bo.Bytes, bo.Pos)
-                alvos[o2.CallTargetName().decode()] += 1
+                alvo = o2.CallTargetName().decode()
+                alvos[alvo] += 1
+                if alvos[alvo] <= 2:
+                    def desc(ti):
+                        t = sg.Tensors(ti); q = t.Quantization()
+                        sc = list(q.ScaleAsNumpy()) if q is not None and q.ScaleLength() else None
+                        zp = list(q.ZeroPointAsNumpy()) if q is not None and q.ZeroPointLength() else None
+                        return f"{t.Name().decode()[:50]} tipo={t.Type()} shape={list(t.ShapeAsNumpy()) if t.ShapeLength() else []} escala={sc} zp={zp}"
+                    ins = [desc(op.Inputs(x)) for x in range(op.InputsLength()) if op.Inputs(x) >= 0]
+                    outs = [desc(op.Outputs(x)) for x in range(op.OutputsLength())]
+                    cfg = bytes(o2.BackendConfigAsNumpy()) if o2.BackendConfigLength() else b""
+                    attrs = bytes(o2.CustomAttributesAsNumpy()) if hasattr(o2, "CustomAttributesLength") and o2.CustomAttributesLength() else b""
+                    print(f"  [{alvo}] entradas={ins}\n      saidas={outs}\n      backend_config={cfg[:300]!r} attrs={attrs[:300]!r} api={o2.ApiVersion()}")
             except Exception as e:
                 alvos[f"? {e!r}"[:60]] += 1
 print(f"== {ARQ} [{ALVO}]")

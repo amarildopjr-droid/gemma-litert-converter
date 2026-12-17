@@ -32,7 +32,3 @@ jobs:
           cat $(ls $N.parte* | sort) > $N && rm -f $N.parte*
           python patch/operacoes.py $N gen tf_lite_prefill_decode
           rm -f $N
-      - name: Oficial
-        run: |
-          hf download litert-community/gemma-4-E2B-it-litert-lm gemma-4-E2B-it.litertlm --local-dir .
-          python patch/operacoes.py gemma-4-E2B-it.litertlm gen tf_lite_prefill_decode
