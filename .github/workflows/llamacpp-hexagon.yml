@@ -38,7 +38,7 @@ jobs:
             cd /workspace
             ls "$HEXAGON_SDK_ROOT"/ipc/fastrpc/remote/ship 2>/dev/null | head; ls -d "$HEXAGON_SDK_ROOT"/rtos/qurt/compute* 2>/dev/null | head
             cmake --preset arm64-android-snapdragon-release -B build-snapdragon -DLLAMA_CURL=OFF
-            cmake --build build-snapdragon -j $(nproc) -k 2>&1 | tail -80
+            cmake --build build-snapdragon -j $(nproc) -- -k 0 2>&1 | grep -iE "error|warning: .*v69|FAILED|htp-v69" | head -150; cmake --build build-snapdragon -j $(nproc) 2>&1 | tail -40
             cmake --install build-snapdragon --prefix pkg-snapdragon/llama.cpp' 2>&1 | tee compilar.log
           ls -la llama.cpp/pkg-snapdragon/llama.cpp/lib llama.cpp/pkg-snapdragon/llama.cpp/bin | tee -a compilar.log || true
       - name: Publicar (release deste repositorio, codigo aberto do llama.cpp)
