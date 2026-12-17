@@ -109,6 +109,17 @@ def consertar_tflite(buf):
             for a in todos[1:]:
                 junta(todos[0], a)
         grupo_escala = {}
+        # nomes das assinaturas (kv_cache_k_13 etc.) apontam para os tensores de entrada/saida
+        gi = m.subgraphs.index(sg)
+        for sd in (m.signatureDefs or []):
+            if sd.subgraphIndex != gi:
+                continue
+            for tm in list(sd.inputs or []) + list(sd.outputs or []):
+                nm = tm.name.decode() if isinstance(tm.name, bytes) else tm.name
+                r = NOME_KV.search(nm or "")
+                if r and tens[tm.tensorIndex].type == INT8 and int(r.group(2)) in escalas:
+                    sk, sv = escalas[int(r.group(2))]
+                    grupo_escala.setdefault(raiz(tm.tensorIndex), sk if r.group(1) == "k" else sv)
         for i, t in enumerate(tens):
             if t.type != INT8:
                 continue
