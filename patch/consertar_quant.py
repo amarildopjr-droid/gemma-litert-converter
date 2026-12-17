@@ -45,6 +45,10 @@ def nome(t):
     return n.decode() if isinstance(n, bytes) else (n or "")
 
 
+def lst(x):
+    return [] if x is None else list(x)
+
+
 def consertar_tflite(buf):
     m = T.ModelT.InitFromObj(T.Model.GetRootAs(buf, 0))
     codigos = m.operatorCodes
@@ -94,9 +98,9 @@ def consertar_tflite(buf):
         return float(t.quantization.scale[0]) if tem_escala(t) else None
 
     # B) escalas pelos nomes das assinaturas (kv_cache_k_N / kv_cache_v_N)
-    for sd in (m.signatureDefs or []):
+    for sd in lst(m.signatureDefs):
         sg = m.subgraphs[sd.subgraphIndex]
-        for tm in list(sd.inputs or []) + list(sd.outputs or []):
+        for tm in lst(sd.inputs) + lst(sd.outputs):
             nm = tm.name.decode() if isinstance(tm.name, bytes) else (tm.name or "")
             r = NOME_KV.search(nm)
             t = sg.tensors[tm.tensorIndex]
@@ -125,7 +129,7 @@ def consertar_tflite(buf):
                     sub = getattr(op.builtinOptions2, "decompositionSubgraphIndex", None)
                     if sub is not None and 0 <= sub < len(m.subgraphs):
                         ssg = m.subgraphs[sub]
-                        for lado_c, lado_s in ((ins, list(ssg.inputs or [])), (outs, list(ssg.outputs or []))):
+                        for lado_c, lado_s in ((ins, lst(ssg.inputs)), (outs, lst(ssg.outputs))):
                             for a, bidx in zip(lado_c, lado_s):
                                 ta, tb = tens[a], ssg.tensors[bidx]
                                 if ta.type == INT8 and tb.type == INT8:
