@@ -1,0 +1,74 @@
+name: Enxertar rascunhador MTP oficial no E2B QAT (maquinas do GitHub)
+
+on:
+  push:
+    branches: [main]
+    paths: ["gatilho-enxerto.txt"]
+
+permissions:
+  contents: write
+
+jobs:
+  enxerto:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      GH_TOKEN: ${{ github.token }}
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      TAG: qat-e2b-mtp-enxerto
+      NOSSO_TAG: qat-e2b-mtp
+      NOSSO: gemma-4-E2B-it-qat-int4-mtp.litertlm
+      OFICIAL_REPO: litert-community/gemma-4-E2B-it-litert-lm
+      OFICIAL: gemma-4-E2B-it.litertlm
+      SAIDA: gemma-4-E2B-it-qat-int4-mtp-enxerto.litertlm
+    steps:
+      - uses: actions/checkout@v5
+      - name: Liberar disco
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h /
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Ferramentas
+        run: |
+          sudo apt-get update -y -q && sudo apt-get install -y -q flatbuffers-compiler
+          flatc --version
+          pip install -q -U flatbuffers "huggingface_hub[cli]"
+          pip install -q -U litert-lm-api || echo "AVISO: litert-lm-api nao instalou"
+          mkdir -p gen
+          curl -fsSL https://raw.githubusercontent.com/google-ai-edge/LiteRT-LM/main/schema/core/litertlm_header_schema.fbs -o gen/litertlm_header_schema.fbs
+          flatc --python --gen-object-api --gen-onefile -o gen gen/litertlm_header_schema.fbs
+          ls gen
+      - name: Baixar o nosso E2B QAT e o oficial
+        run: |
+          set -e
+          gh release download "$NOSSO_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$NOSSO*"
+          cat $(ls $NOSSO.parte* | sort) > "$NOSSO" && rm -f $NOSSO.parte*
+          sha256sum -c "$NOSSO.sha256"
+          hf download "$OFICIAL_REPO" "$OFICIAL" --local-dir .
+          ls -la *.litertlm; df -h /
+      - name: Enxertar
+        run: |
+          set -o pipefail
+          python patch/enxertar.py "$NOSSO" "$OFICIAL" "$SAIDA" gen 2>&1 | tee enxerto.log
+          rm -f "$NOSSO"
+      - name: Auditoria (CPU, MTP ligado x desligado)
+        run: |
+          timeout 120m python auditoria/auditar.py "$SAIDA" E2B-enxerto --mtp 2>&1 | tail -30 || true
+          [ -f auditoria-E2B-enxerto.resultado ] || { echo REPROVADO > auditoria-E2B-enxerto.resultado; echo "# Auditoria: nao rodou" > auditoria-E2B-enxerto.md; }
+          cat auditoria-E2B-enxerto.md | head -60
+      - name: Publicar (so no GitHub, para teste)
+        if: always()
+        run: |
+          set -e
+          gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" -y 2>/dev/null || true
+          ARQS="enxerto.log"
+          [ -f auditoria-E2B-enxerto.md ] && ARQS="$ARQS auditoria-E2B-enxerto.md"
+          if [ -f "$SAIDA" ]; then
+            sha256sum "$SAIDA" > "$SAIDA.sha256"
+            split -b 1900m -d -a 1 "$SAIDA" "$SAIDA.parte"
+            ARQS="$ARQS $SAIDA.sha256 $(ls $SAIDA.parte*)"
+          fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "E2B QAT + rascunhador MTP oficial (enxerto, TESTE)" \
+            --notes "Resultado da auditoria: $(cat auditoria-E2B-enxerto.resultado 2>/dev/null || echo sem auditoria)" $ARQS
