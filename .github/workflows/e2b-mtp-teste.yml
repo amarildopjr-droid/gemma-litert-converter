@@ -11,7 +11,7 @@ permissions:
 jobs:
   teste:
     runs-on: self-hosted
-    timeout-minutes: 240
+    timeout-minutes: 420
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -19,35 +19,73 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - name: Instalar conversor
+      - name: Instalar conversor e LiteRT-LM (auditoria)
         run: |
           python -m pip install -U pip
           pip install --no-cache-dir -q torch --index-url https://download.pytorch.org/whl/cpu
           pip install --no-cache-dir -q -U litert-torch-nightly "huggingface_hub[cli]"
+          pip install --no-cache-dir -q -U litert-lm-api || echo "AVISO: litert-lm-api nao instalou"
           command -v gh || (sudo apt-get update -y && sudo apt-get install -y gh)
-      - name: Converter com a correcao
+
+      - name: Converter E2B com a correcao
         run: |
           set -o pipefail
-          echo 1000 | sudo tee /proc/$$/oom_score_adj >/dev/null || true
+          M=E2B bash -c '
           rm -rf modelo_qat assistente saida && mkdir -p saida
-          hf download google/gemma-4-E2B-it-qat-q4_0-unquantized --local-dir modelo_qat
-          hf download google/gemma-4-E2B-it-qat-q4_0-unquantized-assistant --local-dir assistente
-          nice -n 10 /usr/bin/time -v python patch/run_export.py export_hf \
+          hf download google/gemma-4-$M-it-qat-q4_0-unquantized --local-dir modelo_qat
+          hf download google/gemma-4-$M-it-qat-q4_0-unquantized-assistant --local-dir assistente
+          nice -n 10 python patch/run_export.py export_hf \
             --model="$PWD/modelo_qat" --assistant_model="$PWD/assistente" --output_dir="$PWD/saida" \
-            --externalize_embedder \
-            --quantization_recipe=dynamic_wi4b32_afp32 --model_dtype=float32 \
-            --jinja_chat_template_override=litert-community/gemma-4-E2B-it-litert-lm 2>&1 | tee conversao-teste.log
-          grep "MTP_PATCH" conversao-teste.log || true
-          rm -rf modelo_qat assistente
-      - name: Publicar (so no GitHub, e teste)
+            --externalize_embedder --quantization_recipe=dynamic_wi4b32_afp32 --model_dtype=float32 \
+            --jinja_chat_template_override=litert-community/gemma-4-$M-it-litert-lm 2>&1 | tee conversao-$M.log
+          grep "MTP_PATCH" conversao-$M.log || true
+          mv "$(ls saida/*.litertlm | head -1)" teste-$M.litertlm
+          rm -rf modelo_qat assistente saida'
+
+      - name: Auditoria do E2B
+        id: aud_e2b
+        run: |
+          timeout 90m python auditoria/auditar.py teste-E2B.litertlm E2B-mtp-teste --mtp 2>&1 | tail -20 || true
+          [ -f auditoria-E2B-mtp-teste.resultado ] || { echo REPROVADO > auditoria-E2B-mtp-teste.resultado; echo "# Auditoria E2B: nao rodou (erro na auditoria)" > auditoria-E2B-mtp-teste.md; }
+          echo "res=$(cat auditoria-E2B-mtp-teste.resultado)" >> "$GITHUB_OUTPUT"
+          cat auditoria-E2B-mtp-teste.md | head -40
+
+      - name: Publicar E2B (teste, so no GitHub)
         run: |
           NOME=gemma-4-E2B-it-qat-int4-TESTE-mtp-rascunhador-peca-otimizada.litertlm
-          mv "$(ls saida/*.litertlm | head -1)" "$NOME"
+          mv teste-E2B.litertlm "$NOME"
           sha256sum "$NOME" | tee "$NOME.sha256"
-          TAM=$(stat -c %s "$NOME")
           split -b 1900M -d -a 1 "$NOME" "$NOME.parte"
           gh release delete qat-e2b-mtp-teste --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" 2>/dev/null || true
-          gh release create qat-e2b-mtp-teste $(ls $NOME.parte*) "$NOME.sha256" conversao-teste.log --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --prerelease --title "TESTE: Gemma 4 E2B QAT + MTP (rascunhador) com peca otimizada" \
-            --notes "EXPERIMENTAL. Conversor litert-torch com correcao propria (param_tensor copiado do decode para o verify do MTP), mantendo o composto de atencao otimizado para GPU. Pode gerar texto errado: testar com MTP ligado e desligado. Tamanho: $TAM bytes."
-          rm -rf saida $NOME $NOME.parte*
+          gh release create qat-e2b-mtp-teste $(ls $NOME.parte*) "$NOME.sha256" conversao-E2B.log auditoria-E2B-mtp-teste.md \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "TESTE: Gemma 4 E2B QAT + MTP (rascunhador) com peca otimizada — auditoria: ${{ steps.aud_e2b.outputs.res }}" \
+            --notes "EXPERIMENTAL. Conversor com correcao propria (param_tensor do decode copiado para o verify do MTP), mantendo a peca de atencao otimizada para GPU. Auditoria na CPU: ${{ steps.aud_e2b.outputs.res }} (ver auditoria-E2B-mtp-teste.md). A velocidade real na GPU so o celular mede."
+          rm -f $NOME $NOME.parte*
+
+      - name: E4B com a correcao (so se o E2B foi APROVADO)
+        if: steps.aud_e2b.outputs.res == 'APROVADO'
+        run: |
+          set -o pipefail
+          rm -rf modelo_qat assistente saida && mkdir -p saida
+          hf download google/gemma-4-E4B-it-qat-q4_0-unquantized --local-dir modelo_qat
+          hf download google/gemma-4-E4B-it-qat-q4_0-unquantized-assistant --local-dir assistente
+          nice -n 10 python patch/run_export.py export_hf \
+            --model="$PWD/modelo_qat" --assistant_model="$PWD/assistente" --output_dir="$PWD/saida" \
+            --externalize_embedder --quantization_recipe=dynamic_wi4b32_afp32 --model_dtype=float32 \
+            --jinja_chat_template_override=litert-community/gemma-4-E4B-it-litert-lm 2>&1 | tee conversao-E4B.log
+          mv "$(ls saida/*.litertlm | head -1)" teste-E4B.litertlm
+          rm -rf modelo_qat assistente saida
+          timeout 120m python auditoria/auditar.py teste-E4B.litertlm E4B-mtp-teste --mtp 2>&1 | tail -20 || true
+          [ -f auditoria-E4B-mtp-teste.resultado ] || { echo REPROVADO > auditoria-E4B-mtp-teste.resultado; echo "# Auditoria E4B: nao rodou" > auditoria-E4B-mtp-teste.md; }
+          RES=$(cat auditoria-E4B-mtp-teste.resultado)
+          NOME=gemma-4-E4B-it-qat-int4-TESTE-mtp-rascunhador-peca-otimizada.litertlm
+          mv teste-E4B.litertlm "$NOME"
+          sha256sum "$NOME" | tee "$NOME.sha256"
+          split -b 1900M -d -a 1 "$NOME" "$NOME.parte"
+          gh release delete qat-e4b-mtp-teste --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" 2>/dev/null || true
+          gh release create qat-e4b-mtp-teste $(ls $NOME.parte*) "$NOME.sha256" conversao-E4B.log auditoria-E4B-mtp-teste.md \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "TESTE: Gemma 4 E4B QAT + MTP (rascunhador) com peca otimizada — auditoria: $RES" \
+            --notes "EXPERIMENTAL. Feito porque o E2B com a mesma correcao passou na auditoria. Auditoria do E4B na CPU: $RES. A velocidade real na GPU so o celular mede."
+          rm -f $NOME $NOME.parte*
