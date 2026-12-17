@@ -24,7 +24,7 @@ jobs:
           sudo apt-get update -y -q && sudo apt-get install -y -q flatbuffers-compiler
           pip install -q -U flatbuffers tflite numpy "huggingface_hub[cli]"
           mkdir -p gen && curl -fsSL https://raw.githubusercontent.com/google-ai-edge/LiteRT-LM/main/schema/core/litertlm_header_schema.fbs -o gen/s.fbs
-          flatc --python --gen-object-api --gen-onefile -o gen gen/s.fbs
+          flatc --python --gen-object-api --gen-onefile -o gen gen/s.fbs && mv gen/s_generated.py gen/litertlm_header_schema_generated.py
       - name: kv8
         run: |
           N=gemma-4-E2B-it-qat-int4-mtp-kv8.litertlm
