@@ -1,0 +1,35 @@
+name: Desligar a maquina do Azure quando a fila acabar
+
+on:
+  workflow_run:
+    workflows:
+      - "Converter Gemma 4 QAT para .litertlm"
+      - "NPU experimental (E2B QAT para Snapdragon 8+ Gen 1 / SM8475)"
+      - "Publicar arquivo ja convertido (maquina propria)"
+    types: [completed]
+
+permissions:
+  actions: read
+
+jobs:
+  desligar:
+    runs-on: self-hosted
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Conferir se ainda ha trabalho na fila
+        id: fila
+        run: |
+          sleep 60
+          N=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?per_page=30" --jq "[.workflow_runs[] | select((.status==\"queued\" or .status==\"in_progress\" or .status==\"waiting\") and .id != $GITHUB_RUN_ID)] | length")
+          echo "Trabalhos pendentes (fora este): $N"
+          echo "pendentes=$N" >> "$GITHUB_OUTPUT"
+      - name: Desalocar a maquina (para a cobranca do processamento)
+        if: steps.fila.outputs.pendentes == '0'
+        run: |
+          command -v az >/dev/null || curl -sL https://aka.ms/InstallAzureCLIDeb | sudo bash >/dev/null
+          az login --identity --allow-no-subscriptions -o none || { echo "Sem identidade gerenciada configurada: nao deu para desligar sozinho."; exit 0; }
+          META=$(curl -s -H Metadata:true "http://169.254.169.254/metadata/instance/compute?api-version=2021-02-01")
+          ID=$(echo "$META" | python3 -c "import sys,json;print(json.load(sys.stdin)['resourceId'])")
+          echo "Desalocando $ID"
+          az vm deallocate --ids "$ID" --no-wait && echo "Pedido de desligamento enviado ao Azure."
