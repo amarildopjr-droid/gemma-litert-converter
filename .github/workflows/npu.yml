@@ -1,0 +1,80 @@
+name: NPU experimental (E2B QAT para Snapdragon 8+ Gen 1 / SM8475)
+
+on:
+  push:
+    branches: [main]
+    paths: ["gatilho-npu.txt"]
+
+permissions:
+  contents: write
+
+jobs:
+  npu:
+    runs-on: self-hosted
+    timeout-minutes: 360
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      GH_TOKEN: ${{ github.token }}
+      SOC: SM8475
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Instalar conversor e kit de NPU
+        run: |
+          python -m pip install -U pip
+          pip install --no-cache-dir -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install --no-cache-dir -q -U litert-torch-nightly "huggingface_hub[cli]"
+          pip install --no-cache-dir -q -U "ai-edge-litert-nightly[npu-sdk]" || pip install --no-cache-dir -q -U "ai-edge-litert[npu-sdk]" || true
+          pip list 2>/dev/null | grep -i -E "litert|qnn|qualcomm|torch " || true
+          echo "===== bibliotecas Qualcomm no kit (lado Android/Hexagon) ====="
+          SP=$(python -c "import site;print(site.getsitepackages()[0])")
+          find "$SP" \( -name "libQnn*.so" -o -name "libLiteRtDispatch*.so" -o -name "*V69*" \) 2>/dev/null | head -80
+      - name: Baixar o E2B QAT
+        run: |
+          rm -rf modelo_qat && hf download google/gemma-4-E2B-it-qat-q4_0-unquantized --local-dir modelo_qat
+          du -sh modelo_qat
+      - name: Converter e compilar para a NPU (testando receitas SRQ)
+        run: |
+          set -o pipefail
+          ( while sleep 60; do echo "[mem $(date +%H:%M)] $(free -g | awk '/Mem/{print "ram usada "$3"G"} /Swap/{print "swap usada "$3"G"}' | tr '\n' ' ')"; done ) &
+          echo 1000 | sudo tee /proc/$$/oom_score_adj >/dev/null || true
+          OK=0
+          for R in static_wi8_ai16 static_wi8_ai8; do
+            echo "===== receita $R ====="
+            rm -rf saida && mkdir -p saida
+            if nice -n 10 /usr/bin/time -v litert-torch export_hf \
+                --model="$PWD/modelo_qat" \
+                --output_dir="$PWD/saida" \
+                --split_cache \
+                --externalize_embedder \
+                --export_vision_encoder=False --export_audio_encoder=False \
+                --prefill_lengths=128 --cache_length=2048 \
+                --quantization_recipe='' \
+                --static_quantization_recipe=$R \
+                --calibration_dataset_dir="$PWD/calib" --calibration_dataset_format=jsonl \
+                --aot_backend=qualcomm --aot_soc_model=$SOC \
+                --jinja_chat_template_override=litert-community/gemma-4-E2B-it-litert-lm 2>&1 | tee npu-$R.log; then
+              echo "FUNCIONOU com $R"; echo "$R" > receita.txt; OK=1; break
+            else
+              echo "FALHOU com $R"; grep -E "FAIL|Error" npu-$R.log | tail -n 8
+            fi
+          done
+          ls -la saida || true
+          test $OK = 1
+      - name: Publicar o modelo de NPU
+        run: |
+          R=$(cat receita.txt)
+          F=$(ls saida/*.litertlm | head -1)
+          NOME=gemma-4-E2B-it-qat-npu-$SOC.litertlm
+          mv "$F" "$NOME"; sha256sum "$NOME" | tee "$NOME.sha256"
+          TAM=$(stat -c %s "$NOME")
+          if [ "$TAM" -lt 2000000000 ]; then ARQS="$NOME"; else split -b 1900M -d -a 1 "$NOME" "$NOME.parte"; ARQS="$(ls $NOME.parte*)"; fi
+          gh release delete qat-e2b-npu-$SOC --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" 2>/dev/null || true
+          gh release create qat-e2b-npu-$SOC $ARQS "$NOME.sha256" npu-$R.log --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --title "Gemma 4 E2B QAT para NPU $SOC (experimental)" \
+            --notes "Experimental. Compilado para a NPU Qualcomm $SOC (Hexagon v69) com quantizacao estatica $R e calibracao simples. So texto. Precisa das bibliotecas da NPU no app (Suriem AI Lab). Tamanho: $TAM bytes."
+      - name: Guardar log em caso de falha
+        if: failure()
+        run: for f in npu-*.log; do echo "== $f"; tail -n 60 "$f"; done || true
