@@ -9,6 +9,7 @@ on:
       - "E2B QAT sem MTP (com a peca de atencao otimizada para GPU)"
       - "TESTE E2B QAT + MTP (rascunhador) com a peca otimizada (conversor corrigido)"
       - "Checar emulador Android (KVM) na VM"
+      - "NPU - compilar o Gemma 4 E2B NPU_Uncompiled do Google para SM8475 (AOT)"
       - "E2B QAT + MTP no formato do oficial (cache int8 32003, verify 4) + rascunhador oficial"
     types: [completed]
   push:

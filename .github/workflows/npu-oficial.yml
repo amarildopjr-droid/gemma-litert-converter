@@ -1,0 +1,63 @@
+name: NPU - compilar o Gemma 4 E2B NPU_Uncompiled do Google para SM8475 (AOT)
+
+on:
+  push:
+    branches: [main]
+    paths: ["gatilho-npu-oficial.txt"]
+
+permissions:
+  contents: write
+
+jobs:
+  aot:
+    runs-on: [self-hosted, linux]
+    timeout-minutes: 300
+    env:
+      GH_TOKEN: ${{ github.token }}
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      SOC: SM8475
+      ENT: gemma-4-E2B-it_NPU_Uncompiled.litertlm
+      SAIDA: gemma-4-E2B-it_Qualcomm_SM8475.litertlm
+      TAG: e2b-npu-sm8475
+    steps:
+      - uses: actions/checkout@v5
+      - name: Garantir swap
+        run: |
+          if [ -f /swapfile2 ]; then sudo swapon /swapfile2 2>/dev/null || true
+          else sudo fallocate -l 40G /swapfile2 && sudo chmod 600 /swapfile2 && sudo mkswap /swapfile2 && sudo swapon /swapfile2; fi
+          free -h; df -h / | tail -1
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Instalar LiteRT (AOT) e o kit da Qualcomm
+        run: |
+          python -m pip install -U pip
+          sudo apt-get install -y -q libc++1 libc++abi1 libatomic1 flatbuffers-compiler >/dev/null || true
+          pip install --no-cache-dir -q -U ai-edge-litert-nightly flatbuffers numpy "huggingface_hub[cli]"
+          pip install --no-cache-dir -U ai-edge-litert-sdk-qualcomm-nightly || pip install --no-cache-dir -U ai-edge-litert-sdk-qualcomm
+          pip list 2>/dev/null | grep -i -E "litert|qualcomm" || true
+          python -c "from ai_edge_litert.aot.vendors.qualcomm import target as t; print([x for x in dir(t.SocModel) if x.startswith('SM84')])"
+          mkdir -p gen && curl -fsSL https://raw.githubusercontent.com/google-ai-edge/LiteRT-LM/main/schema/core/litertlm_header_schema.fbs -o gen/litertlm_header_schema.fbs
+          flatc --python --gen-object-api --gen-onefile -o gen gen/litertlm_header_schema.fbs
+      - name: Baixar o NPU_Uncompiled oficial
+        run: hf download litert-community/gemma-4-E2B-it-litert-lm "$ENT" --local-dir .
+      - name: Compilar para a NPU (AOT)
+        run: |
+          set -o pipefail
+          ( while sleep 60; do echo "[mem $(date +%H:%M)] $(free -g | awk '/Mem/{print "ram "$3"G"} /Swap/{print "swap "$3"G"}' | tr '\n' ' ')"; done ) &
+          nice -n 10 python patch/npu_aot.py "$ENT" "$SAIDA" gen "$SOC" 2>&1 | tee npu-aot.log
+          for f in /tmp/tmp*.error; do [ -f "$f" ] && { echo "== $f"; grep -E "ERROR|allocation|limit" "$f" | tail -20; }; done 2>/dev/null || true
+      - name: Publicar (so no GitHub, experimental)
+        if: always()
+        run: |
+          gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" -y --cleanup-tag 2>/dev/null || true
+          ARQS="npu-aot.log"
+          if [ -f "$SAIDA" ]; then
+            sha256sum "$SAIDA" > "$SAIDA.sha256"
+            split -b 1900m -d -a 1 "$SAIDA" "$SAIDA.parte"
+            ARQS="$ARQS $SAIDA.sha256 $(ls $SAIDA.parte*)"
+          fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease \
+            --title "Gemma 4 E2B (NPU_Uncompiled do Google) compilado para NPU $SOC (experimental)" \
+            --notes "Compilacao AOT do arquivo oficial gemma-4-E2B-it_NPU_Uncompiled.litertlm para Qualcomm $SOC (Hexagon v69). Precisa das bibliotecas da NPU no app (Suriem AI Lab)." $ARQS
+          rm -f "$ENT" "$SAIDA" "$SAIDA".parte*
