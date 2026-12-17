@@ -15,7 +15,9 @@ jobs:
     timeout-minutes: 240
     env:
       GH_TOKEN: ${{ github.token }}
-      IMG: ghcr.io/snapdragon-toolchain/arm64-android:v0.8
+      IMG: ghcr.io/snapdragon-toolchain/arm64-android:v0.7
+      # ultima versao do llama.cpp que ainda compilava o v69 (24/jun/2026) e ja tinha o Gemma 4
+      LLAMA_SHA: 894bb27af3bf063d465b251f2b1ca05e95e98610
       TAG: llamacpp-hexagon-android
     steps:
       - uses: actions/checkout@v5
@@ -24,11 +26,12 @@ jobs:
           command -v docker >/dev/null || { curl -fsSL https://get.docker.com | sudo sh; }
           sudo docker pull "$IMG"
           df -h / | tail -1
-      - name: Baixar llama.cpp e incluir a NPU v69 (o oficial so compila v73 em diante)
+      - name: Baixar o llama.cpp de 24/jun/2026 (ultimo com NPU v69 e ja com Gemma 4)
         run: |
-          rm -rf llama.cpp && git clone --depth 1 https://github.com/ggml-org/llama.cpp
-          cd llama.cpp && git log -1 --format='llama.cpp %h %cs' | tee ../versao.txt
-          sed -i 's/^build_htp_skel(v73)$/build_htp_skel(v69)\nbuild_htp_skel(v73)/' ggml/src/ggml-hexagon/CMakeLists.txt
+          rm -rf llama.cpp && mkdir llama.cpp && cd llama.cpp
+          git init -q && git remote add origin https://github.com/ggml-org/llama.cpp
+          git fetch -q --depth 1 origin "$LLAMA_SHA" && git checkout -q FETCH_HEAD
+          git log -1 --format='llama.cpp %h %cs' | tee ../versao.txt
           grep -n "build_htp_skel(v" ggml/src/ggml-hexagon/CMakeLists.txt
           cp docs/backend/snapdragon/CMakeUserPresets.json .
       - name: Compilar dentro do conteiner Snapdragon
