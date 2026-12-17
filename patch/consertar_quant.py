@@ -138,10 +138,30 @@ def consertar_tflite(buf):
             if t.quantization is not None and t.quantization.scale is not None and len(t.quantization.scale):
                 return float(t.quantization.scale[0])
             return grupo_escala.get(raiz(ti))
+        consumidores = {}
+        for op in sg.operators:
+            for x in (op.inputs if op.inputs is not None else []):
+                consumidores.setdefault(x, []).append(op)
         for op in sg.operators:
             if code_de(codigos[op.opcodeIndex]) != OP.QUANTIZE:
                 continue
             out = op.outputs[0]
+            # primeiro: algum tensor int8 adiante (no mesmo caminho int8) ja tem escala?
+            if escala_de(out) is None:
+                fila, vistos = [out], set()
+                while fila and len(vistos) < 200:
+                    ti = fila.pop(0)
+                    if ti in vistos:
+                        continue
+                    vistos.add(ti)
+                    e = escala_de(ti)
+                    if e is not None and ti != out:
+                        grupo_escala[raiz(out)] = e
+                        break
+                    for c2 in consumidores.get(ti, []):
+                        if code_de(codigos[c2.opcodeIndex]) in (OP.QUANTIZE, OP.DEQUANTIZE):
+                            continue
+                        fila.extend(o for o in (c2.outputs if c2.outputs is not None else []) if tens[o].type == INT8)
             if escala_de(out) is not None:
                 continue
             fila, vistos, achou = [op.inputs[0]], set(), None
@@ -155,7 +175,7 @@ def consertar_tflite(buf):
                     continue
                 if code_de(codigos[p.opcodeIndex]) == OP.DEQUANTIZE:
                     e = escala_de(p.inputs[0])
-                    if e is not None and list(tens[p.inputs[0]].shape) == list(tens[out].shape):
+                    if e is not None:
                         achou = e
                         break
                 fila.extend(x for x in (p.inputs if p.inputs is not None else []) if x >= 0)
