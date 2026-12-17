@@ -18,16 +18,6 @@ jobs:
           pip install -q --no-cache-dir -U litert-torch-nightly
           P=$(python -c "import litert_torch,os;print(os.path.dirname(litert_torch.__file__))")
           echo "PACOTE=$P"; pip show litert-torch-nightly | head -3
-          cd "$P/generative/export_hf"
-          echo "===== arquivos que citam verify ====="; grep -rln "verify" . | sort
-          echo "===== linhas com verify ====="; grep -rn "verify" . | grep -v "^Binary" | head -120
-          echo "===== construcao de mascara ====="; grep -rn -i "attention_mask\s*=\|mask_builder\|build_mask\|causal_mask\|get_mask\|make_mask" . | head -80
-          echo "===== sdpa composite (assinatura e mark_inputs) ====="; grep -n "def \|mark_inputs\|mask" experimental/composites/sdpa.py | head -120
-          echo "===== attention.py transposed_attention ====="; grep -n "def transposed_attention" -A 80 core/attention.py
-          echo "===== gemma4 patch forward (attention) ====="; grep -n "attention_interface\|attention_mask\|def forward" model_ext/gemma4/patch.py | head -60
-          echo "===== teste do patch ====="
-          cd "$GITHUB_WORKSPACE"
-          python -c "import sys; sys.path.insert(0,'patch'); import mtp_patch; mtp_patch.apply()"
-          P2=$(python -c "import litert_torch,os;print(os.path.dirname(litert_torch.__file__))")
-          sed -n 600,720p "$P2/generative/export_hf/core/exportable_module.py"
-          grep -n "param_tensor" "$P2/generative/export_hf/core/exportable_module.py" | head -40
+          cd "$P"
+          echo "===== drafter / assistant ====="; grep -rn --include=*.py -i "mtp_drafter\|drafter\|assistant_model" . | grep -v "_test.py" | head -120
+          echo "===== flags export_hf ====="; grep -rn --include=*.py "flags.DEFINE\|add_argument" generative/export_hf | grep -i "assist\|draft\|mtp\|spec" | head -40
